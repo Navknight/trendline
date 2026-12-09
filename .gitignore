@@ -1,0 +1,8 @@
+build/
+.env
+*.exe
+*.obj
+*.db
+.vs/
+.vscode/
+compile_commands.json

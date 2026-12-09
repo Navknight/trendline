@@ -1,0 +1,5202 @@
+# InCred APIs
+
+> REST and WebSocket APIs to place orders, track positions and stream market data for an InCred Money Broking account.
+
+---
+
+# Introduction
+
+InCred APIs let your app place orders, track positions and stream market data for an InCred Money Broking account, over REST and WebSocket.
+
+## Quick navigation
+
+- [Quick start](#/quick-start) – First order in about 10 minutes. Start here if you're new.
+- [Login (OAuth 2.0)](#/login) – Get an access token for a user.
+- [Orders](#/place-regular-order) – Place, modify and cancel orders; order book, trade book, history.
+- [Bracket, cover, basket and GTT](#/place-bracket-order) – Orders with a stop-loss, saved baskets, good-till-triggered orders.
+- [Portfolio and funds](#/positions) – Positions, holdings, funds, margin and brokerage calculators.
+- [Market data](#/quotes) – Quotes, option chain, instrument search and details.
+- [Live streaming](#/websocket) – Live prices and order updates over WebSocket.
+- [Errors and limits](#/errors) – Error codes, rate limits and SEBI algo rules.
+- [Help and support](#/introduction/support) – Who to email for UAT access, a higher limit, or a token to revoke.
+- [Developer tools](#/developer-tools) – OpenAPI file, Postman collection and llms.txt to download.
+
+## What you can do
+
+| Area | What it covers |
+| --- | --- |
+| Orders | Place, modify and cancel regular and after-market (AMO) orders; read the order book and order history. |
+| Bracket and cover orders | Orders with a stop-loss (and target) attached. |
+| Basket orders | Saved lists of orders sent together. |
+| GTT orders | Good-till-triggered orders that wait for a price, for up to a year. |
+| Portfolio | Positions, holdings, and converting a position from one product to another. |
+| Market data | Quotes, option chain, and instrument search. |
+| Account | Profile, funds, and the margin and brokerage calculators. |
+| Streaming | Live market data and order / trade updates over WebSocket. |
+
+Segments: equity (`NSE`, `BSE`), futures and options (`NFO`, `BFO`) and commodity (`MCX`). Currency segments (`CDS`, `BCD`) are not supported.
+
+## Before you start
+
+1. Get your credentials. **Individual users:** log in to the [API Dashboard](https://apiaccess.stocko.in/) with your InCred Money client id and password and create your app's **client id and client secret** (the dashboard calls them your API key). **Platforms (B2B partners):** InCred creates your client id and client secret and shares them with you.
+2. Register the redirect URL your app will use after login. You do this on the [API Dashboard](https://apiaccess.stocko.in/) when you create the app.
+3. Log the user in with OAuth 2.0 and exchange the code for an access token.
+4. Send the access token on every call, as described in Conventions.
+
+## Base URL
+
+| Environment | Base URL |
+| --- | --- |
+| Production | `https://api.stocko.in` |
+| UAT (testing) | `https://alphaapi.sasonline.in` |
+
+Every path in these docs is relative to the base URL, for example `<base_url>/api/v1/orders`.
+
+| Environment | WebSocket URL |
+| --- | --- |
+| Production | `wss://api.stocko.in/ws/v1/feeds` |
+| UAT (testing) | `wss://alphaapi.sasonline.in/ws/v1/feeds` |
+
+The stream has its own `wss://` address. See WebSocket connection.
+
+## Not in v1
+
+Things other broker APIs offer that this version does not, and what to do instead.
+
+| What | Status | Instead |
+| --- | --- | --- |
+| Historical candles | Not offered to API users. | Build candles from the market data stream. |
+| Sandbox / test accounts | UAT is at `https://alphaapi.sasonline.in`. For UAT access, email broking.support@incredmoney.com with your app name and redirect URL. | Test with small quantities, far-from-market limit prices, and cancel. |
+| Order postbacks (webhooks) | Not via the API (users can set webhooks in the web and mobile apps). | Use Order and trade updates on the WebSocket. |
+| Logout / revoke a token | Not offered in v1. | Tokens expire at 3 AM IST. To revoke one sooner, for example if it leaked, email broking.support@incredmoney.com. |
+| Official SDKs | Not offered. | Use the samples on each page, or generate a client from the OpenAPI file. |
+| Status page | Not available yet. | Report an outage to broking.support@incredmoney.com. |
+
+> **Instrument file.** The daily list of every token is available as a download: `GET <base_url>/api/v1/contract/Compact?info=download`. Load it once a day and keep it; use Scrip info for one instrument.
+
+## Help and support
+
+Email **broking.support@incredmoney.com** for anything these pages do not answer.
+
+| You need | What to send |
+| --- | --- |
+| UAT test access | Your app name and redirect URL. A static IP is not needed for UAT. |
+| A higher rate limit | Your client id and what you need it for. The limit of 10 new orders a second cannot be raised. |
+| A token revoked, for example because it leaked | Your client id. There is no revoke call. |
+| To register a strategy that sends more than 10 orders a second | Your client id. See SEBI algo rules. |
+| Help with an outage or an error you cannot fix | The time, the endpoint, and the `error_code` and `message` you got. |
+
+---
+
+# Quick start
+
+Your first order, start to finish: log in, find an instrument, place a limit order, watch it on the stream, and cancel it. Each step links to its full page.
+
+## 1. Set up
+
+Get a client id and secret for your app from the [API Dashboard](https://apiaccess.stocko.in/) (log in with your InCred Money Broking credentials), and register your redirect URL.
+
+The samples read two values from the environment.
+
+```bash
+export BASE_URL="https://alphaapi.sasonline.in"   # UAT; production is https://api.stocko.in
+export ACCESS_TOKEN="<access_token>" # from step 2
+```
+
+## 2. Log the user in
+
+Send the user to the InCred login page, take the `code` that comes back, and swap it for an access token on your server. The token expires at 3 AM IST every day. Full steps: Login.
+
+## 3. Find the instrument
+
+Search by name to get the instrument token. This call returns the `error` / `result` shape, so success is `error.code` = `0`. See Search scrip.
+
+```bash
+curl "$BASE_URL/api/v1/search?key=NIFTY%2025500%20CE" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+Take `token` and `exchange` from the first match. Always use a token from a live search: the samples on these pages use token `46989` (`NIFTY26OCT25500CE`), a contract that has expired, and an expired token returns `45010`. Check the lot size and tick size in Scrip info: quantity must be a multiple of the lot, price a multiple of the tick.
+
+## 4. Place a limit order
+
+Pick a `user_order_id` that is new for today and keep it. You'll use it to find the order if the call times out. See Place regular order.
+
+```bash
+curl -X POST "$BASE_URL/api/v1/orders" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"client_id":"TST0001","exchange":"NFO","instrument_token":46989,"order_side":"BUY","order_type":"LIMIT","product":"MIS","quantity":65,"price":120.5,"trigger_price":0,"validity":"DAY","user_order_id":10002,"device":"WEB"}'
+```
+
+> **Accepted is not filled.** Keep the `oms_order_id` from the response. If the call times out, look for your `user_order_id` in the order book before you send it again.
+
+## 5. Watch it on the stream
+
+Open the WebSocket and subscribe to order updates for the account. Each change of status arrives as a frame. Send a heartbeat every 8 to 10 seconds. See Order and trade updates.
+
+```json
+{ "a": "subscribe", "v": ["TST0001", "web"], "m": "updates" }
+```
+
+No socket? Poll the order book every few seconds instead.
+
+## 6. Cancel it
+
+```bash
+curl -X DELETE "$BASE_URL/api/v1/orders/260408000062105?client_id=TST0001" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+A success means the cancel was sent. The order is gone when the stream (or the order book) shows `CANCELLED`. If it filled first, you now hold a position: see Positions. Full page: Cancel regular order.
+
+---
+
+# Conventions
+
+Every REST call shares one request format and one set of auth headers. Responses come in three shapes, listed below. Endpoint pages link back here instead of repeating them.
+
+## Requests
+
+- Request and response bodies are JSON (`Content-Type: application/json`). The one exception is the token call in Login, which takes a form-encoded body.
+- Samples use token `46989` (`NIFTY26OCT25500CE`), an expired contract. Replace it with a current token from Search scrip before you run a sample.
+- Numbers are sent as JSON numbers, for example `"quantity": 65`. A field typed `integer` is a JSON number with no decimals. Exceptions: Modify regular order, Place cover order and Modify cover order accept numbers or numeric strings, and their samples use strings; basket legs and the margin calculator take every value as a string, and list responses (order book, order history, holdings) return prices as decimal strings.
+- Times are in IST. Most time fields are Unix seconds. A few, for example basket `created_on`, are ISO date-times in IST, like `2026-06-29T17:01:56`.
+
+## Auth headers
+
+| Token | Header | Notes |
+| --- | --- | --- |
+| OAuth access token | `Authorization: Bearer <access_token>` | The token from Login. Used on almost every call. |
+| Margin calculator only | `token: Bearer <access_token>` | `POST /api/v1/calculator` reads the token from a header named `token`, not `Authorization`. |
+
+## Response envelope
+
+Most calls return `status`, `message` and `data`. A few use another shape. Check the right field for each:
+
+| Shape | Used by | Success when | Result in |
+| --- | --- | --- | --- |
+| `{ status, message, data }` | Almost every endpoint | `status` is `"success"` | `data` |
+| `{ error: { code, message }, result }` | Scrip info, Search scrip, Option chain, Margin calculator, the trade update on the stream | `error.code` is `0` | `result` |
+| `{ success, data }` | Brokerage calculator | `success` is `true` | `data` |
+
+Usual shape:
+
+```json
+{
+  "status": "success",
+  "message": "Order placed successfully",
+  "data": { }
+}
+```
+
+In the usual shape a failure has `status: "error"` and an `error_code`. Some 400s (for example on Quotes) carry no `error_code`, so check `status` first. See Errors.
+
+---
+
+# Values reference
+
+The fixed values the API accepts or returns. Endpoint pages use the same values.
+
+## Exchanges
+
+| Value | Market | Stream code | Divide stream prices by |
+| --- | --- | --- | --- |
+| `NSE` | NSE cash equity | 1 | 100 |
+| `NFO` | NSE futures and options | 2 | 100 |
+| `MCX` | Commodity | 4 | 100 |
+| `BSE` | BSE cash equity | 6 | 100 |
+| `BFO` | BSE futures and options | 7 | 100 |
+
+The stream code and divisor are only for the WebSocket. REST calls take the text value and return prices in rupees (except four Quotes fields in paise; see Units and formats).
+
+## Order values
+
+| Field | Values | Notes |
+| --- | --- | --- |
+| `order_side` | `BUY` `SELL` | Upper case. |
+| `order_type` | `LIMIT` `MARKET` `SL` `SLM` | `SL` = stop-loss limit, `SLM` = stop-loss market. `SL` and `SLM` need `trigger_price`. |
+| `product` | `CNC` `MIS` `NRML` `MTF` | `CNC` = delivery (cash only). `MIS` = intraday. `NRML` = carry-forward F&O. `MTF` = margin trading (cash equity); used on Convert position. |
+| `execution_type` | `REGULAR` `AMO` `BO` `CO` · `NML` | `REGULAR` for regular orders and their modify; `AMO` for after-market orders; `BO` / `CO` for bracket and cover orders. Baskets use `NML` (normal). |
+| Bracket / cover `product` | `BO` `CO` · `MIS` | Place a bracket order with `product` `BO` and a cover order with `CO`. **Modifying a bracket order uses `product` `MIS`.** |
+| `validity` | `DAY` `IOC` | `IOC` = fill now or cancel what is left. |
+| `device` | `WEB` `MOBILE` |  |
+
+Bracket, cover, basket and GTT orders add their own values. See each page under Advanced orders.
+
+## Order statuses
+
+The full list, split into still working and finished, is on Order and trade updates. How an order moves between them: Order lifecycle.
+
+## Response shapes
+
+Three shapes, and how to tell success in each: Conventions › Response envelopes.
+
+## Units and formats
+
+| What | Unit |
+| --- | --- |
+| `quantity` | Units, not lots. For F&O, a multiple of the lot size. |
+| REST prices | Rupees. One exception: on Quotes, `bid_price`, `ask_price`, `yearly_high` and `yearly_low` are in paise (divide by 100). |
+| Stream prices | Whole numbers. Divide by the exchange's divisor above. |
+| Times in responses | Unix seconds, unless a page says otherwise. |
+| Token lifetime | Until the next 3 AM IST. A token issued after midnight lasts only until 3 AM that same night. |
+
+---
+
+# SEBI algo rules
+
+SEBI's rules for retail algo trading apply to every order sent through these APIs. They cover where orders may come from, how fast you may send them, and how a strategy is tagged.
+
+## The rules and what they mean for you
+
+| Rule | What it means | InCred specifics |
+| --- | --- | --- |
+| Static IP | Orders must come from an IP address registered for your app or account. Orders from any other IP are refused. | Required. Register your static IP on the [API Dashboard](https://apiaccess.stocko.in/). |
+| Order rate | A strategy that sends more than the exchange's threshold (10 orders a second) must be registered with the exchange before it runs. | 10 orders a second. |
+| Algo id | Orders from an exchange-registered strategy carry the id the exchange gave it, so every order can be traced to its strategy. | Platforms with an exchange-registered algo id send it as `oauth_algo_id` in the place-order body. For individual users a default algo id is added by the broker. |
+| Login | API access is by OAuth with a token that expires; no open or shared keys. | Tokens expire at 3 AM IST daily. See Login. |
+
+> SEBI's framework for safer retail participation in algo trading applies from 1 April 2026. The broker enforces it, so an order that breaks a rule is refused.
+
+## Refusals you may see
+
+| Cause | HTTP | Error code | What to do |
+| --- | --- | --- | --- |
+| Order from an IP that is not registered. The message reads "Contact admin, as you are not allowed to authorize from your IP Address". | 403 | 40300 | Send from your registered IP, or register this one on the [API Dashboard](https://apiaccess.stocko.in/). |
+| Order rate above the limit | 429 | – | Slow down. See Rate limits. |
+| Missing or unknown algo id | – | – | Send the id the exchange gave your strategy. |
+
+## Before you go live
+
+1. Get a fixed public IP for the server that sends orders (a cloud VM with a reserved IP works). Register it on the [API Dashboard](https://apiaccess.stocko.in/).
+2. Keep your order rate under 10 orders a second, or register the strategy through InCred: email broking.support@incredmoney.com.
+3. If the strategy is registered, send its algo id on every order.
+4. Log the user in each day; don't store or share their token beyond its life.
+
+---
+
+# Errors
+
+Most failed calls return `status: "error"` and a numeric `error_code`. Treat that as a failure whatever the HTTP status. A few endpoints use another shape; see Response envelopes.
+
+## Error shape
+
+```json
+{
+  "status": "error",
+  "error_code": 45000,
+  "message": "already triggered gtt order cannot be cancelled",
+  "data": {}
+}
+```
+
+> Some endpoints put the reason in `errors.detail` or a bare `error` string instead of `message`. Read `message`, then `error`, then `errors.detail`.
+
+## Error codes
+
+| Code | HTTP | Meaning | Retry |
+| --- | --- | --- | --- |
+| `40000` | 401 Unauthorized | Session expired, or the token is missing or sent in the wrong header. The message is "Request Unauthorised" or "Request forbidden", depending on the endpoint. | No. Log in again. |
+| `40300` | 403 Forbidden | The order came from an IP that is not registered. The message reads "Contact admin, as you are not allowed to authorize from your IP Address". See SEBI algo rules. | No. Send from your registered IP, or register this one. |
+| `44000` | 400 Bad Request | "Invalid params": a field failed validation, for example `` `validity` is invalid ``, `` `quantity` is invalid ``, `` `order_side` is invalid ``, `` `order_type` is invalid `` or `` `client_id` can't be blank ``. | No. Fix the request. |
+| `45000` | 400 Bad Request | "Error from backend: (code)-reason". The order system refused the request and passed its own code and reason through, for example `(1)-Trigger price cannot be less than last trade price` or `(500)-no gtt data found`. Read `message`. | No. |
+| `45010` | 500 Internal Server Error | "Something went wrong". Usually an expired or wrong `instrument_token` in the request, for example on a modify after the contract has expired. | No. Fix the token. |
+| `46001` | 400 Bad Request | The instrument is already in the basket. | No. |
+| `48001` | 400 Bad Request | A basket rule was broken: a duplicate name, a basket that does not exist, a name over 20 characters, or a hedge basket on an underlying other than NIFTY 50 or NIFTY BANK. | No. |
+| `48004` | 400 Bad Request | A basket leg is not valid: the price is zero on an `SL` or `LIMIT` leg. | No. |
+| `49002` | 400 Bad Request | An instrument in the basket is not enabled for hedging, for example "instrument `SBIN-EQ` is disabled for hedging". | No. |
+| – | 429 Too Many Requests | Above the rate limit (10,000 requests a minute per IP). See Rate limits. | Yes, with back-off. |
+| – | 5xx | Server error, or no answer (timeout). | Not straight away. For an order, first look for your `user_order_id` in the order book. Send it again only if it is not there. |
+
+These are the `error_code` values we know of. An endpoint page lists the errors seen on that call; any call can also return the codes above. If you get one you cannot fix, email broking.support@incredmoney.com with the time, the endpoint, the `error_code` and the `message`.
+
+> **Duplicate orders are not blocked.** If you send the same `user_order_id` twice, both orders are placed, each with its own `oms_order_id`. After a timeout, always check the order book before you send again.
+
+---
+
+# Rate limits
+
+Calls are limited per second and per minute. Orders also fall under SEBI's order-rate rule. Stay under the limits and back off when you are refused.
+
+## Limits
+
+| What | Per second | Per minute |
+| --- | --- | --- |
+| All REST calls, from one IP | – | 10,000 |
+| New orders (SEBI rule) | 10 | – |
+
+| WebSocket | Limit |
+| --- | --- |
+| Subscriptions per IP address | 10,000 |
+
+The REST and WebSocket limits count per IP address. WebSocket subscriptions add up across all your connections from that IP.
+
+To ask for a higher limit, email broking.support@incredmoney.com with your client id and what you need. The limit of 10 new orders a second cannot be raised.
+
+Separately, SEBI caps how many orders a second an unregistered strategy may send. See SEBI algo rules.
+
+## When you are refused
+
+1. A refused call returns HTTP `429 Too Many Requests`.
+2. Wait and retry with growing gaps: 1 s, 2 s, 4 s, up to about 30 s.
+3. Never resend an order blindly after a timeout or a 5xx. The first one may have gone through. Look for its `user_order_id` in the order book first, and resend only if it is not there.
+
+## Good practice
+
+- Use the WebSocket stream for live prices and order updates instead of polling REST.
+- Load instrument details once at start of day and keep them, rather than calling Scrip info before every order.
+- Spread a batch of orders out, or use a basket, instead of firing them all in the same second.
+
+---
+
+# Login (OAuth 2.0)
+
+The user logs in on the InCred login page; your server swaps a one-time code for an access token. Tokens expire at 3 AM IST every day.
+
+## How it works
+
+1. Your server sends the user's browser to `/oauth2/auth`.
+2. The user logs in and approves your app on the InCred page. The browser comes back to your `redirect_uri` with a `code` and your `state`.
+3. Your server sends the code to `/oauth2/token` with your client id and secret, and gets an `access_token`. Send it on every API call.
+
+> Only step 3 uses the client secret, and it runs server to server. Never put the secret in a browser or mobile app.
+
+## Step 1 – Send the user to the login page
+
+`GET <base_url>/oauth2/auth` with these query parameters:
+
+| Parameter | Required | Value |
+| --- | --- | --- |
+| `client_id` | Yes | Your client id. |
+| `redirect_uri` | Yes | Must match the URL registered for your app exactly. |
+| `response_type` | Yes | `code` |
+| `scope` | Yes | `orders holdings`. |
+| `state` | Recommended | A random value. Check it matches when the user comes back, to block forged logins. |
+
+```text
+<base_url>/oauth2/auth?client_id=<client_id>&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&response_type=code&scope=orders%20holdings&state=3unqcjh2DN1o
+```
+
+## Step 2 – Read the code
+
+After the user approves, the browser lands on your `redirect_uri` with `code`, `scope` and `state`:
+
+```text
+https://app.example.com/callback?code=BWhPwrABXg6Yp2D9OLnAQ&scope=orders&state=3unqcjh2DN1o
+```
+
+The code is not a token and works once. Exchange it for a token straight away.
+
+## Step 3 – Exchange the code for a token
+
+`POST <base_url>/oauth2/token` with HTTP Basic auth (`client_id:client_secret`) and a form-encoded body:
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `grant_type` | Yes | `authorization_code` |
+| `code` | Yes | The code from step 2. |
+| `redirect_uri` | Yes | The same value as step 1. |
+
+```bash
+curl -X POST "$BASE_URL/oauth2/token" \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "grant_type=authorization_code" \
+  -d "code=$CODE" \
+  -d "redirect_uri=https://app.example.com/callback"
+```
+
+Response:
+
+```json
+{
+  "access_token": "<access_token>",
+  "token_type": "bearer",
+  "expires_in": 43199,
+  "scope": "orders"
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `access_token` | string | Send as `Authorization: Bearer <access_token>` on every call. |
+| `token_type` | string | Always `bearer`. |
+| `expires_in` | integer | Seconds until the token expires, but every token also expires at 3 AM IST. Log the user in again each day. |
+| `scope` | string | The scopes actually granted. They can be fewer than requested. |
+
+There is no refresh token and no logout call. **Every token expires at 3 AM IST**, whatever `expires_in` says, so log the user in again each day.
+
+---
+
+# Developer tools
+
+Download these docs as an OpenAPI file, a Postman collection, or plain text for AI coding assistants. Every file matches these pages.
+
+## The files
+
+| File | What it is | Use it for |
+| --- | --- | --- |
+| [openapi.json](openapi.json) | OpenAPI 3.1 description of every REST endpoint: paths, parameters, bodies and example responses. | Code generators, API clients, mock servers. |
+| [incred-apis.postman_collection.json](incred-apis.postman_collection.json) | Postman collection (v2.1). One folder per menu group, with sample requests and saved example responses. | Trying calls by hand. |
+| [llms.txt](llms.txt) | A short index of the docs, with a link to each page as Markdown. | AI coding assistants. |
+| [llms-full.txt](llms-full.txt) | Every page as Markdown, in one file, in menu order. | AI coding assistants that take one file. |
+
+WebSocket streams are not in the OpenAPI file or the Postman collection. They are in `llms-full.txt` and on the WebSocket connection page.
+
+## Import into Postman
+
+1. Download [incred-apis.postman_collection.json](incred-apis.postman_collection.json).
+2. In Postman, choose **Import** and pick the file. The collection appears as **InCred APIs**.
+3. Open the collection, go to **Variables**, and set `base_url` to the base URL from Introduction › Base URL, with no trailing slash.
+4. Set `access_token` to the token from Login, then save.
+5. Open a request, change the sample values to your own, and send it. Each request has its documented responses saved as examples.
+
+Requests use the collection's Bearer auth, so the token goes in `Authorization: Bearer <access_token>`. The margin calculator sends it in a `token` header instead; its request already does this.
+
+> **Against production these requests act on a real account.** Place, modify and cancel calls send real orders there. To test, set `base_url` to UAT (`https://alphaapi.sasonline.in`). For UAT access, email broking.support@incredmoney.com.
+
+## Generate a client from OpenAPI
+
+Most OpenAPI tools can read [openapi.json](openapi.json). For example, to generate a Python client with OpenAPI Generator (needs Java):
+
+Shell:
+
+```bash
+npx @openapitools/openapi-generator-cli generate \
+  -i openapi.json \
+  -g python \
+  -o incred-client
+```
+
+- The file lists two servers: UAT (`https://alphaapi.sasonline.in`) and production (`https://api.stocko.in`). Pick one in the generated client or your tool.
+- Two security schemes: `bearerAuth` for almost every call, and `tokenHeader` (a header named `token`, value `Bearer <access_token>`) for the margin calculator.
+- Each operation's id is the page's slug, for example `place-regular-order`.
+- Some pages share one method and path: place regular order, AMO orders and place cover order are all `POST /api/v1/orders`. OpenAPI allows one operation per method and path, so these share one operation, named after the first page, with one body schema per page.
+- Response bodies are typed by their envelope (`status` / `data`, `error` / `result`, or `success` / `data`), with the examples from these pages. The fields inside `data` are listed on each page.
+
+## Use with AI coding assistants
+
+[llms.txt](llms.txt) follows the llms.txt format: a title, a summary, and a link to each page as Markdown. Point an AI coding assistant at it, or add [llms-full.txt](llms-full.txt) to its context when it needs everything at once.
+
+Every page can also be copied or downloaded as Markdown from the page itself.
+
+---
+
+# Place regular order
+
+`POST /api/v1/orders`
+
+Places a regular order and returns the broker's order id. A success response means the order was accepted, not filled.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body. For `price`, `quantity`, `disclosed_quantity` and `user_order_id`, numbers or numeric strings both work.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+| exchange | string | yes | One of `NSE` `BSE` `NFO` `BFO` `MCX`. |
+| instrument_token | integer | yes | From Search scrip or Scrip info. |
+| order_side | string | yes | `BUY` or `SELL`, upper case. |
+| order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM` |
+| product | string | yes | `CNC` `MIS` `NRML`. `CNC` is cash-segment delivery only. |
+| quantity | integer | yes | Units, not lots. For F&O, a multiple of the lot size. |
+| price | number | for LIMIT, SL | Above 0 and a multiple of the tick size. Send `0` for `MARKET` and `SLM`. |
+| trigger_price | number | for SL, SLM | Above 0. Send `0` for `LIMIT` and `MARKET`. |
+| validity | string | yes | `DAY` or `IOC`. |
+| user_order_id | integer | yes | Your own id, echoed in the response and in order updates. The API does not enforce uniqueness: keep it unique per account per day yourself, so you can find the order after a timeout. |
+| device | string | yes | `WEB` or `MOBILE`. |
+| disclosed_quantity | integer | no | 0 or more. Default `0`. |
+| execution_type | string | no | `REGULAR`. Optional; orders are accepted without it. |
+| market_protection_percentage | number | no | Caps how far a `MARKET` order may fill from the last price, in percent (`3` means 3%). Default 3 for API clients; 0 for app and web users. |
+| oauth_algo_id | string | no | Your exchange-registered algo id, if you are a platform that has one. Individual users leave it out; the broker adds a default. See SEBI algo rules. |
+
+## Example request
+
+```bash
+curl -X POST "$BASE_URL/api/v1/orders" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_id": "TST0001",
+    "exchange": "NFO",
+    "instrument_token": 46989,
+    "order_side": "BUY",
+    "order_type": "LIMIT",
+    "product": "MIS",
+    "quantity": 65,
+    "price": 120.5,
+    "trigger_price": 0,
+    "validity": "DAY",
+    "user_order_id": 10002,
+    "device": "WEB"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Order placed successfully",
+  "data": {
+    "oms_order_id": "260408000062105",
+    "client_order_id": "260408000062105",
+    "user_order_id": 10002,
+    "gtt_response": {
+      "data": {},
+      "message": ""
+    }
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 44000,
+  "message": "`product` is invalid",
+  "data": {}
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| oms_order_id | string | The broker's order id. Use it to modify, cancel or track the order. |
+| client_order_id | string | The same id as `oms_order_id`, also from the broker. |
+| user_order_id | integer | Your `user_order_id`, echoed back. |
+| gtt_response | object | Filled only when the order is placed with an advance GTT (a GTT attached to the order when it is placed); empty otherwise. |
+
+> **Accepted is not filled.** An empty `oms_order_id` means the order was not placed. Track the fill on the order updates stream. After a timeout, look for your `user_order_id` in the order book before you send the order again.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A field fails validation, e.g. `` `product` is invalid ``. | No |
+| 45000 | 400 Bad Request | A business rule refused the order. Read `message`. | No |
+
+---
+
+# Modify regular order
+
+`PUT /api/v1/orders`
+
+Changes the price, quantity, trigger price, order type or validity of an open order. A success response means the change was sent, not that it is done.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body. Send the full order with the new values, plus the ids of the order you are changing. The product cannot be changed. You can change quantity, price, trigger price, disclosed quantity, order type and validity.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| oms_order_id | string | yes | The broker's order id of the order to change. |
+| exchange_order_id | string | yes | The exchange's order id, from the order book. |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+| exchange | string | yes | One of `NSE` `BSE` `NFO` `BFO` `MCX`. |
+| instrument_token | integer | yes | From Search scrip or Scrip info. |
+| order_side | string | yes | `BUY` or `SELL`, upper case. |
+| order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM` |
+| product | string | yes | `CNC` `MIS` `NRML`. Must be the same as the original order: the product cannot be changed. |
+| quantity | string | yes | Units, not lots. For F&O, a multiple of the lot size. A numeric string, for example `"65"`. |
+| price | string | for LIMIT, SL | Above 0 and a multiple of the tick size. Send `0` for `MARKET` and `SLM`. A numeric string, for example `"65"`. |
+| trigger_price | number | for SL, SLM | Above 0 for `SL` and `SLM`; send `0` otherwise. Can be changed on a modify. |
+| validity | string | yes | `DAY` or `IOC`. |
+| disclosed_quantity | integer | no | 0 or more. Default `0`. |
+| user_order_id | string | yes | Your own id for the order. A numeric string, for example `"65"`. |
+| device | string | yes | `WEB` or `MOBILE`. |
+| execution_type | string | yes | The kind of order you are changing: `REGULAR`, `BO`, `CO` or `AMO`. |
+
+## Example request
+
+```bash
+curl -X PUT "$BASE_URL/api/v1/orders" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "oms_order_id": "260408000062105",
+    "exchange_order_id": "1100000068311168",
+    "client_id": "TST0001",
+    "exchange": "NFO",
+    "instrument_token": 46989,
+    "order_side": "BUY",
+    "order_type": "LIMIT",
+    "product": "MIS",
+    "quantity": "65",
+    "price": "118.75",
+    "trigger_price": 0,
+    "validity": "DAY",
+    "disclosed_quantity": 0,
+    "user_order_id": "10002",
+    "device": "WEB",
+    "execution_type": "REGULAR"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Order modification request submitted",
+  "data": {
+    "oms_order_id": [
+      "260408000062105"
+    ]
+  }
+}
+```
+
+500 Internal Server Error:
+
+```json
+{
+  "status": "error",
+  "error_code": 45010,
+  "message": "Something went wrong",
+  "data": {}
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| oms_order_id | array of string | The order id, inside a list. Trim spaces before you compare it: some responses add a leading space. |
+
+> **Sent is not done.** Check the new values in the order book or on the order updates stream before you rely on them.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 45010 | 500 Internal Server Error | "Something went wrong". Usually an expired or wrong `instrument_token` in the body, for example the contract has expired. | No. Fix the token. |
+| 45000 | 400 Bad Request | A business rule refused the change. Read `message`. | No |
+
+---
+
+# Cancel regular order
+
+`DELETE /api/v1/orders/{oms_order_id}`
+
+Cancels an open order. A success response means the cancel request was sent.
+
+- Auth: Bearer token
+
+## Parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| oms_order_id (in path) | string | yes | The broker's order id, from the place-order response or the order book. |
+| client_id (in query) | string | yes | The trading account (client code). Must match the token's account. |
+
+## Example request
+
+```bash
+curl -X DELETE "$BASE_URL/api/v1/orders/260408000062105?client_id=TST0001" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Order cancellation request submitted for OMS Order: 260408000062105",
+  "data": {
+    "oms_order_id": "260408000062105"
+  }
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| oms_order_id | string | The order the cancel request was sent for. |
+
+> An order that has already filled cannot be cancelled. Check `order_status` in the order book to confirm it is `cancelled`.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 45000 | 400 Bad Request | The order could not be cancelled, for example it is already complete. Read `message`. | No |
+
+---
+
+# Place AMO order
+
+`POST /api/v1/orders`
+
+Places an after-market order (AMO): an order you enter outside market hours that goes to the exchange when the market opens. Use the closing price when you set the limit. AMOs are accepted from 3:45 PM to 8:57 AM IST for equity, and from 3:45 PM to 9:10 AM IST for F&O.
+
+- Auth: Bearer token
+
+## Body parameters
+
+The same body as Place regular order, with `execution_type` set to `AMO` and `amo` set to `true`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+| exchange | string | yes | One of `NSE` `BSE` `NFO` `BFO` `MCX`. |
+| instrument_token | integer | yes | From Search scrip or Scrip info. |
+| order_side | string | yes | `BUY` or `SELL`, upper case. |
+| order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM` |
+| product | string | yes | `CNC` `MIS` `NRML`. |
+| quantity | string | yes | Units, not lots. For F&O, a multiple of the lot size. A numeric string, for example `"65"`. |
+| price | string | for LIMIT, SL | Above 0 and a multiple of the tick size. Send `0` for `MARKET` and `SLM`. A numeric string, for example `"65"`. |
+| trigger_price | number | for SL, SLM | Above 0. Send `0` for `LIMIT` and `MARKET`. |
+| validity | string | yes | `DAY` or `IOC`. |
+| disclosed_quantity | string | no | 0 or more. Default `0`. A numeric string, for example `"65"`. |
+| user_order_id | string | yes | Your own id for the order. A numeric string, for example `"65"`. |
+| device | string | yes | `WEB` or `MOBILE`. |
+| execution_type | string | yes | `AMO` |
+| amo | boolean | yes | `true` for an after-market order. |
+
+## Example request
+
+```bash
+curl -X POST "$BASE_URL/api/v1/orders" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_id": "TST0001",
+    "exchange": "NSE",
+    "instrument_token": 14366,
+    "order_side": "BUY",
+    "order_type": "LIMIT",
+    "product": "CNC",
+    "quantity": "1",
+    "price": "9.2",
+    "trigger_price": 0,
+    "validity": "DAY",
+    "disclosed_quantity": "0",
+    "user_order_id": "10003",
+    "device": "WEB",
+    "execution_type": "AMO",
+    "amo": true
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Order placed successfully",
+  "data": {
+    "oms_order_id": "260408000104664-after market order req received",
+    "client_order_id": "260408000104664-after market order req received",
+    "user_order_id": 10003,
+    "gtt_response": {
+      "data": {},
+      "message": ""
+    }
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 45000,
+  "message": "Error from backend: (1)-Trigger price cannot be less than last trade price.",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| oms_order_id | string | The order id, with the text "-after market order req received" always added at the end. **Use only the numeric part** (before the first dash) to modify, cancel or look up the order. The order book shows the same id. |
+| user_order_id | integer | Your `user_order_id`, echoed back. |
+
+> **Modify and cancel.** Change an AMO with Modify regular order and cancel it with Cancel regular order, using the same calls and the numeric part of the AMO's `oms_order_id`. A modify sends `execution_type: "REGULAR"`, as for a regular order.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 45000 | 400 Bad Request | The order was refused, for example a trigger price below the last traded price. Read `message`. | No |
+
+---
+
+# Order book
+
+`GET /api/v1/orders`
+
+Lists today's orders: either the ones still open (`pending`) or the ones that are finished (`completed`).
+
+- Auth: Bearer token
+
+## Query parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| type | string | yes | `pending` for open orders, `completed` for filled, cancelled and rejected orders. |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+| source | string | no | Where the call comes from. Defaults to the calling host. |
+| tags | array of string | no | Only return orders with these tags. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/orders?type=pending&client_id=TST0001" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "orders": [
+      {
+        "oms_order_id": "260408000066143",
+        "exchange_order_id": "1100000068311168",
+        "user_order_id": "10002",
+        "order_status": "open",
+        "trading_symbol": "IDEA-EQ",
+        "instrument_token": "14366",
+        "exchange": "NSE",
+        "order_side": "BUY",
+        "order_type": "LIMIT",
+        "product": "CNC",
+        "validity": "DAY",
+        "quantity": 1,
+        "filled_quantity": 0,
+        "remaining_quantity": 1,
+        "price": "8.17",
+        "trigger_price": "0.00",
+        "average_price": "0.00",
+        "rejection_reason": "--",
+        "order_entry_time": 1775632923,
+        "exchange_time": 1775632923,
+        "amo": false,
+        "lot_size": 1,
+        "square_off_value": null,
+        "login_id": "TST0001",
+        "disclosed_quantity": 0,
+        "gtt_target_price": 0,
+        "location_id_tag": null,
+        "trade_price": 0,
+        "underlying_token": null,
+        "pro_cli": "CLIENT",
+        "order_status_info": "",
+        "rejection_code": 0,
+        "execution_type": null,
+        "client_id": "TST0001",
+        "leg_order_indicator": "",
+        "device": null,
+        "special_order": {},
+        "trailing_stop_loss": null,
+        "last_activity_reference": 0,
+        "average_trade_price": "0.00",
+        "mode": "NEW",
+        "display_name": "IDEA",
+        "gtt_sl_price": 0,
+        "series": "",
+        "stop_loss_value": null,
+        "order_tag": "",
+        "gtt_price": "",
+        "contract_description": {},
+        "deposit": 0,
+        "square_off?": false,
+        "market_protection_percentage": 0,
+        "no_of_legs": null,
+        "segment": "",
+        "nnf_id": 0,
+        "is_trailing": false,
+        "user_tag": null,
+        "target_price_type": "absolute"
+      }
+    ]
+  }
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request forbidden",
+  "data": {}
+}
+```
+
+## Response fields
+
+Each item in `data.orders`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| oms_order_id | string | The broker's order id. |
+| exchange_order_id | string | The exchange's order id. Empty until the exchange accepts the order. |
+| user_order_id | string (you sent a number) | Your `user_order_id`. **It comes back as a string here** even when you sent a number, so compare it as a string. |
+| order_status | string | Where the order is now. See Order lifecycle. |
+| trading_symbol | string | For example `NIFTY26OCT25500CE` or `IDEA-EQ`. |
+| instrument_token | string | The instrument. Note: a string here, an integer when you place the order. |
+| exchange | string | The exchange. |
+| order_side | string | `BUY` or `SELL`. |
+| order_type | string | `LIMIT` `MARKET` `SL` `SLM`. |
+| product | string | `CNC` `MIS` `NRML`. |
+| quantity | integer | Ordered quantity. |
+| filled_quantity | integer | Quantity filled so far. |
+| remaining_quantity | integer | Quantity still open. |
+| price | string | Limit price, as a decimal string. |
+| trigger_price | string | Trigger price, as a decimal string. `0.00` when not used. |
+| average_price | string | Average fill price, as a decimal string. `0.00` until filled. |
+| average_trade_price | string | Also the average fill price, as a decimal string. Rows carry both. |
+| rejection_reason | string | Why the exchange or broker refused the order. `--` when not rejected. |
+| order_entry_time | integer | When the order was entered, in Unix seconds. |
+| exchange_time | integer | The exchange's last update time, in Unix seconds. |
+| amo | boolean | `true` for an after-market order. |
+| lot_size | integer | Lot size of the instrument. |
+
+> Prices in this list are decimal strings and `instrument_token` is a string. Convert them before you do maths or compare with what you sent.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+
+---
+
+# Trade book
+
+`GET /api/v1/trades`
+
+Lists today's fills. One order can have several trades when it fills in parts.
+
+- Auth: Bearer token
+
+## Query parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/trades?client_id=TST0001" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "trades": [
+      {
+        "oms_order_id": "200416000000015",
+        "exchange_order_id": "1100000000503286",
+        "trade_number": "50143479",
+        "trading_symbol": "RELIANCE-EQ",
+        "instrument_token": 2885,
+        "exchange": "NSE",
+        "order_side": "BUY",
+        "order_type": "MKT",
+        "product": "MIS",
+        "order_price": 1425,
+        "trade_price": 1425,
+        "trade_quantity": 1,
+        "filled_quantity": 1,
+        "trade_time": 1587210656,
+        "client_id": "TST0001",
+        "book_type": "",
+        "broker_id": "",
+        "disclosed_vol": 0,
+        "disclosed_vol_remaining": 0,
+        "exchange_time": 1587210656,
+        "fill_number": "50143479",
+        "good_till_date": "",
+        "login_id": "TST0001",
+        "order_entry_time": 1587210656,
+        "original_vol": 0,
+        "pan": "XXXXX0000X",
+        "pro_cli": "--",
+        "remaining_quantity": null,
+        "trigger_price": 0,
+        "vol_filled_today": "Filledqty"
+      }
+    ]
+  }
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request forbidden",
+  "data": {}
+}
+```
+
+## Response fields
+
+Each item in `data.trades`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| oms_order_id | string | The order this fill belongs to. |
+| exchange_order_id | string | The exchange's order id. |
+| fill_number | string | The fill's number. In the sample it equals `trade_number`. |
+| trade_number | string | The exchange's id for this fill. The same id is called `trade_id` on the trade update stream. |
+| trading_symbol | string | The instrument's symbol. |
+| instrument_token | integer | The instrument. |
+| order_side | string | `BUY` or `SELL`. |
+| order_type | string | The order type. Shown as `MKT` here for a market order, not `MARKET`. Other values as in the Values reference. |
+| product | string | `CNC` `MIS` `NRML`. |
+| trade_price | number | Price of this fill. |
+| trade_quantity | integer | Quantity of this fill. |
+| trade_time | integer | When the fill happened, in Unix seconds. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+
+---
+
+# Order history
+
+`GET /api/v1/order/{oms_order_id}/history`
+
+Returns every status change of one order, so you can see how it moved from entry to its final state. Note the path uses `order` (singular), unlike the other order calls.
+
+- Auth: Bearer token
+
+## Parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| oms_order_id (in path) | string | yes | The broker's order id, from the place-order response or the order book. |
+| client_id (in query) | string | yes | The trading account (client code). Must match the token's account. |
+| type (in query) | string | no | `historical`, as in the sample. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/order/200723000150528/history?client_id=TST0001" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": [
+    {
+      "order_id": "200723000150528",
+      "status": "rejected",
+      "trading_symbol": "ACC-EQ",
+      "exchange": "NSE",
+      "order_side": "BUY",
+      "order_type": "LIMIT",
+      "product": "MIS",
+      "validity": "DAY",
+      "quantity": 1,
+      "fill_quantity": 0,
+      "price": "1290.00",
+      "trigger_price": "0.0",
+      "avg_price": "0.0",
+      "reject_reason": "user privilege is view only",
+      "exchange_time": "--",
+      "user_order_id": "87897349",
+      "client_id": "TST0001",
+      "created_at": null,
+      "disclosed_quantity": "0",
+      "exchange_order_id": null,
+      "instrument_token": null,
+      "last_modified": null,
+      "login_id": null,
+      "modified_at": null,
+      "order_mode": null,
+      "remaining_quantity": null,
+      "segment": null,
+      "underlying_token": null
+    }
+  ]
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request forbidden",
+  "data": {}
+}
+```
+
+## Response fields
+
+`data` is a list of status rows. The last row is the order's current state.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| order_id | string | The broker's order id (called `oms_order_id` elsewhere). |
+| status | string | The status at this step. See Order lifecycle. |
+| quantity | integer | Ordered quantity. |
+| fill_quantity | integer | Quantity filled at this step. |
+| avg_price | string | Average fill price, as a decimal string. |
+| price | string | Limit price, as a decimal string. |
+| trigger_price | string | Trigger price, as a decimal string. |
+| reject_reason | string | Why the order was refused, when it was. |
+| exchange_time | string | Exchange time of this step, in Unix seconds, or `--` when there is none. |
+| user_order_id | string | Your `user_order_id`. |
+
+> Field names differ from the order book: `order_id` instead of `oms_order_id`, `status` instead of `order_status`, `fill_quantity` instead of `filled_quantity`, `avg_price` instead of `average_price`.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+
+---
+
+# Order lifecycle
+
+Every order moves through a few statuses before it ends as complete, cancelled or rejected. This page lists them and how to follow an order.
+
+## How an order moves
+
+1. You place the order. The response gives you its `oms_order_id`. The order is accepted, not filled.
+2. A stop-loss order (`SL`, `SLM`) waits as `trigger pending` until the price reaches its trigger.
+3. The order is `open` at the exchange. It can fill in parts: `filled_quantity` grows while it stays open.
+4. It ends in one final state: `complete`, `cancelled` or `rejected`.
+
+## Statuses
+
+| Status | Meaning | Final? |
+| --- | --- | --- |
+| `trigger pending` | A stop-loss order waiting for its trigger price. | No |
+| `open` | At the exchange, waiting to fill. May be partly filled. | No |
+| `complete` | Fully filled. Some responses spell it `completed`. | Yes |
+| `cancelled` | Cancelled by you or by the system. Some responses spell it `canceled`. | Yes |
+| `rejected` | Refused by the broker or the exchange. See `rejection_reason`. | Yes |
+
+After-market orders have their own statuses, such as "after market order req received" and "cancelled after market order". The values reference lists the main ones; the stream shows more (see Order and trade updates).
+
+> Compare statuses without caring about upper or lower case. The same status can arrive as `COMPLETE` on the stream and `complete` in the order book.
+
+## Following an order
+
+- Use the order and trade updates stream for live changes. Poll the order book only as a fallback.
+- Use Order history to see every step of one order. Its last row is the current state.
+- Use the Trade book for fill prices when an order fills in parts.
+- Match orders by `oms_order_id`. Your `user_order_id` is echoed back too, but as a string in lists.
+
+---
+
+# Place bracket order
+
+`POST /api/v1/orders/bracket`
+
+Places an entry order together with a stop-loss and a target. When one exit fills, the other is cancelled.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body. `price`, `quantity`, `stop_loss_value`, `square_off_value` and `user_order_id` can be sent as strings or numbers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). |
+| exchange | string | yes | One of `NSE` `BSE` `NFO` `BFO` `MCX`. |
+| instrument_token | integer | yes | From Search scrip or Scrip info. |
+| order_side | string | yes | `BUY` or `SELL` for the entry. |
+| order_type | string | yes | Entry order type: `LIMIT` `MARKET` `SL` `SLM`. |
+| product | string | yes | `BO`. |
+| execution_type | string | yes | `BO`. |
+| quantity | integer | yes | Units, not lots. For F&O, a multiple of the lot size. |
+| price | number | yes | Entry price. Above 0 for `LIMIT` and `SL`; send `0` for a `MARKET` or `SLM` entry. |
+| trigger_price | number | no | Entry trigger price for an `SL` entry. Send `0` for a `LIMIT` entry. |
+| stop_loss_value | number | yes | How far the stop-loss sits from the entry price (a distance, not a price). |
+| square_off_value | number | yes | How far the target sits from the entry price (a distance, not a price). |
+| is_trailing | boolean | no | Turn on a trailing stop-loss. |
+| trailing_stop_loss | number | no | Trailing step, in price points. Default `0`. |
+| no_of_legs | integer | no | Number of legs in the order, for example `2`. |
+| validity | string | yes | `DAY` or `IOC`. |
+| disclosed_quantity | integer | no | 0 or more. Default `0`. |
+| user_order_id | integer | yes | Your own id for the order. |
+| device | string | yes | `WEB` or `MOBILE`. |
+
+## Example request
+
+```bash
+curl -X POST "$BASE_URL/api/v1/orders/bracket" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_id": "TST0001",
+    "exchange": "NFO",
+    "instrument_token": 46989,
+    "order_side": "BUY",
+    "order_type": "LIMIT",
+    "product": "BO",
+    "execution_type": "BO",
+    "quantity": 65,
+    "price": 120.5,
+    "trigger_price": 0,
+    "stop_loss_value": 15,
+    "square_off_value": 22.5,
+    "is_trailing": false,
+    "trailing_stop_loss": 0,
+    "no_of_legs": 2,
+    "validity": "DAY",
+    "disclosed_quantity": 0,
+    "user_order_id": 10004,
+    "device": "WEB"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Order place successfully",
+  "data": {
+    "client_order_id": "260409000074175"
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 44000,
+  "message": "`product` is invalid",
+  "data": {}
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| client_order_id | string | The order id. This call returns `client_order_id`, not `oms_order_id`; read either. |
+
+> **Stop-loss and target are distances, not prices.** For an entry at 24087.10, a `stop_loss_value` of 500 and a `square_off_value` of 500 put the stop and the target 500 points either side of the entry.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A field fails validation. `message` names the field. | No |
+
+---
+
+# Modify bracket order
+
+`PUT /api/v1/orders`
+
+Changes an open bracket order: entry price, quantity, stop-loss or target.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body. Send the full order with the new values and the ids of the order you are changing.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| oms_order_id | string | yes | The broker's order id of the bracket order. |
+| exchange_order_id | string | yes | The exchange's order id, from the order book. |
+| client_id | string | yes | The trading account (client code). |
+| exchange | string | yes | The exchange. |
+| instrument_token | integer | yes | The instrument. |
+| trading_symbol | string | yes | For example `NIFTY26OCT25500CE`. |
+| order_side | string | yes | `BUY` or `SELL`. |
+| order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM`. |
+| product | string | yes | `MIS` when you modify a bracket order (placing one uses `BO`). |
+| execution_type | string | yes | `BO`. |
+| quantity | integer | yes | New quantity. |
+| filled_quantity | integer | yes | Quantity already filled, from the order book. |
+| remaining_quantity | integer | yes | Quantity still open, from the order book. |
+| price | string | yes | New entry price. A numeric string, for example `"65"`. |
+| stop_loss_value | number | yes | New stop-loss distance from the entry price (a distance, not a price). |
+| square_off_value | number | yes | New target distance from the entry price (a distance, not a price). |
+| trailing_stop_loss | number | no | Trailing step, in price points. |
+| no_of_legs | integer | no | Number of legs. |
+| validity | string | yes | `DAY` or `IOC`. |
+| disclosed_quantity | integer | no | 0 or more. |
+| user_order_id | string | yes | Your own id for the order. A numeric string, for example `"65"`. |
+| device | string | yes | `WEB` or `MOBILE`. |
+
+## Example request
+
+```bash
+curl -X PUT "$BASE_URL/api/v1/orders" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "oms_order_id": "260409000074175",
+    "exchange_order_id": "1300000047031616",
+    "client_id": "TST0001",
+    "exchange": "NFO",
+    "instrument_token": 46989,
+    "trading_symbol": "NIFTY26OCT25500CE",
+    "order_side": "BUY",
+    "order_type": "LIMIT",
+    "product": "MIS",
+    "execution_type": "BO",
+    "quantity": 65,
+    "filled_quantity": 0,
+    "remaining_quantity": 65,
+    "price": "118.75",
+    "stop_loss_value": 15,
+    "square_off_value": 22.5,
+    "trailing_stop_loss": 0,
+    "no_of_legs": 2,
+    "validity": "DAY",
+    "disclosed_quantity": 0,
+    "user_order_id": "10004",
+    "device": "WEB"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Order modified successfully",
+  "data": {
+    "basket_id": "",
+    "message": "basket Order modified Successfully"
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 44000,
+  "message": "`trigger_price` is invalid",
+  "data": {}
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| basket_id | string | Empty for a bracket order. |
+| message | string | A confirmation text. The response carries no order id; check the order book for the new values. |
+
+> **Same endpoint as modifying a regular order** (`PUT /api/v1/orders`), with `execution_type` set to `BO` and `product` set to `MIS`. The response mentions a basket; that is normal for this call.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A field fails validation. `message` names the field. | No |
+
+---
+
+# Exit bracket order
+
+`DELETE /api/v1/orders/bracket`
+
+Closes a bracket order: cancels it if the entry has not filled, or exits the position if it has.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body, sent with the DELETE request.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| oms_order_id | string | yes | The broker's order id of the leg to exit. |
+| exchange_order_id | string | yes | The exchange's order id of the leg, from the order book. Required: the call is refused if it is blank. |
+| leg_order_indicator | string | yes | Which leg, for example `ENTRY`. Take it from the order book row of the leg. |
+| status | string | yes | The leg's current status, for example `CONFIRMED`. |
+| client_id | string | yes | The trading account (client code). |
+
+## Example request
+
+```bash
+curl -X DELETE "$BASE_URL/api/v1/orders/bracket" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "oms_order_id": "260409000074175",
+    "exchange_order_id": "1100000074175201",
+    "leg_order_indicator": "ENTRY",
+    "status": "CONFIRMED",
+    "client_id": "TST0001"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Ok",
+  "data": {}
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 44000,
+  "message": "`exchange_order_id` can't be blank",
+  "data": {}
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| data | object | Empty on success. Check the order book to confirm the exit. |
+
+> **The exchange order id is required.** The call is refused if `exchange_order_id` is blank.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A field fails validation. `message` names the field. | No |
+
+---
+
+# Place cover order
+
+`POST /api/v1/orders`
+
+Places an entry order with a compulsory stop-loss. For a buy, the limit price must be above the stop-loss trigger; for a sell, below it.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body. `product` and `execution_type` are `CO`, and the stop-loss goes in `trigger_price`. Send each value in the type shown below.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). |
+| exchange | string | yes | One of `NSE` `BSE` `NFO` `BFO` `MCX`. |
+| instrument_token | integer | yes | From Search scrip or Scrip info. |
+| order_side | string | yes | `BUY` or `SELL`. |
+| order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM`. |
+| product | string | yes | `CO`. |
+| execution_type | string | yes | `CO`. |
+| quantity | string | yes | Units, not lots. A numeric string, for example `"65"`. |
+| price | string | yes | Entry price. Above 0 for `LIMIT` and `SL`; send `"0"` for a `MARKET` or `SLM` entry. A numeric string, for example `"65"`. |
+| trigger_price | string | yes | Stop-loss trigger price. Below the price for a buy, above it for a sell. A numeric string, for example `"65"`. |
+| no_of_legs | integer | no | Number of legs in the order, for example `2`. |
+| validity | string | yes | `DAY` or `IOC`. |
+| disclosed_quantity | integer | no | 0 or more. |
+| user_order_id | string | yes | Your own id for the order. A numeric string, for example `"65"`. |
+| device | string | yes | `WEB` or `MOBILE`. |
+
+## Example request
+
+```bash
+curl -X POST "$BASE_URL/api/v1/orders" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_id": "TST0001",
+    "exchange": "NSE",
+    "instrument_token": 17400,
+    "order_side": "BUY",
+    "order_type": "LIMIT",
+    "product": "CO",
+    "execution_type": "CO",
+    "quantity": "1",
+    "price": "75.0",
+    "trigger_price": "71.0",
+    "no_of_legs": 2,
+    "validity": "DAY",
+    "disclosed_quantity": 0,
+    "user_order_id": "10005",
+    "device": "WEB"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Order placed successfully",
+  "data": {
+    "oms_order_id": "260408000059554",
+    "client_order_id": "260408000059554",
+    "user_order_id": 10005,
+    "gtt_response": {
+      "data": {},
+      "message": ""
+    }
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 44000,
+  "message": "`product` is invalid",
+  "data": {}
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| oms_order_id | string | The broker's order id. |
+| user_order_id | integer | Your `user_order_id`, echoed back. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A field fails validation. `message` names the field. | No |
+
+---
+
+# Modify cover order
+
+`PUT /api/v1/orders`
+
+Changes an open cover order, for example moves its stop-loss.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body. The same call as Modify regular order, with `product` and `execution_type` set to `CO`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| oms_order_id | string | yes | The broker's order id of the leg to change. |
+| exchange_order_id | string | yes | The exchange's order id. |
+| client_id | string | yes | The trading account (client code). |
+| exchange | string | yes | The exchange. |
+| instrument_token | integer | yes | The instrument. |
+| order_side | string | yes | `BUY` or `SELL`. |
+| order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM`. |
+| product | string | yes | `CO`. |
+| execution_type | string | yes | `CO`. |
+| quantity | string | yes | Quantity. A numeric string, for example `"65"`. |
+| price | string | yes | New price. A numeric string, for example `"65"`. |
+| trigger_price | string | yes | New stop-loss trigger price. A numeric string, for example `"65"`. |
+| no_of_legs | integer | no | Number of legs. |
+| validity | string | yes | `DAY` or `IOC`. |
+| disclosed_quantity | integer | no | 0 or more. |
+| user_order_id | string | yes | Your own id for the order. A numeric string, for example `"65"`. |
+| device | string | yes | `WEB` or `MOBILE`. |
+
+## Example request
+
+```bash
+curl -X PUT "$BASE_URL/api/v1/orders" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "oms_order_id": "260408000059487",
+    "exchange_order_id": "1200000057016408",
+    "client_id": "TST0001",
+    "exchange": "NSE",
+    "instrument_token": 17400,
+    "order_side": "SELL",
+    "order_type": "SL",
+    "product": "CO",
+    "execution_type": "CO",
+    "quantity": "1",
+    "price": "68.87",
+    "trigger_price": "72",
+    "no_of_legs": 2,
+    "validity": "DAY",
+    "disclosed_quantity": 0,
+    "user_order_id": "10005",
+    "device": "WEB"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Order modification request submitted",
+  "data": {
+    "oms_order_id": [
+      "260408000059487"
+    ]
+  }
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| oms_order_id | array of string | The order id, inside a list. Trim spaces before comparing. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A field fails validation. `message` names the field. | No |
+
+---
+
+# Exit cover order
+
+`DELETE /api/v1/orders/cover`
+
+Closes a cover order. A success response means the exit request was sent.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body, sent with the DELETE request.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| oms_order_id | string | yes | The broker's order id of the cover order. |
+| leg_order_indicator | string | yes | Which leg. For a cover order it is `<oms_order_id>\|1`, for example `260408000060512\|1`. Take it from the leg's row in the order book. |
+| status | string | yes | The leg's current status, for example `trigger pending`. |
+| client_id | string | yes | The trading account (client code). |
+
+## Example request
+
+```bash
+curl -X DELETE "$BASE_URL/api/v1/orders/cover" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "oms_order_id": "260408000060513",
+    "leg_order_indicator": "260408000060512|1",
+    "status": "trigger pending",
+    "client_id": "TST0001"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Exit Cover Order request submitted for OMS Order: 260408000060513",
+  "data": {
+    "oms_order_id": "260408000060513"
+  }
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| oms_order_id | string | The order the exit request was sent for. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A field fails validation. `message` names the field. | No |
+
+---
+
+# Create basket
+
+`POST /api/v1/basket`
+
+Creates an empty basket. A basket is a saved list of orders that you send together with Execute basket. Creating it places nothing.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| login_id | string | yes | The trading account (client code). Note: called `login_id` here, not `client_id`. |
+| name | string | yes | A name, unique for the account, up to 20 characters. |
+| type | string | yes | `NORMAL` or `HEDGE`. A `HEDGE` basket only works with NIFTY 50 and NIFTY BANK as the underlying. Comes back as `basket_type`. |
+| product_type | string | yes | `CNC` `MIS` `NRML`, or `ALL` for any. |
+| order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM`, or `ALL` for any. |
+
+## Example request
+
+```bash
+curl -X POST "$BASE_URL/api/v1/basket" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "login_id": "TST0001",
+    "name": "nifty-hedge",
+    "type": "NORMAL",
+    "product_type": "ALL",
+    "order_type": "ALL"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": [
+    {
+      "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+      "basket_type": "NORMAL",
+      "name": "nifty-hedge",
+      "login_id": "TST0001",
+      "order_type": "ALL",
+      "created_on": "2026-10-08T14:10:11",
+      "is_executed": false,
+      "last_executed_on": null,
+      "orders": [
+        {
+          "order_id": "b0ec535f-8636-49ae-a617-86b5e8aadcef",
+          "order_info": {
+            "login_id": null,
+            "order_status": null,
+            "order_tag": "",
+            "client_id": "TST0001",
+            "exchange_time": 0,
+            "last_activity_reference": 0,
+            "leg_order_indicator": "",
+            "validity": "DAY",
+            "user_order_id": 10002,
+            "square_off?": false,
+            "square_off_value": null,
+            "trading_symbol": "NIFTY26OCT25500CE",
+            "contract_description": {},
+            "special_order": {},
+            "rejection_code": 0,
+            "trailing_stop_loss": null,
+            "trade_price": 0,
+            "display_name": "NIFTY OCT 26 25500 CE",
+            "device": null,
+            "price": 120.5,
+            "filled_quantity": 0,
+            "order_status_info": "",
+            "disclosed_quantity": 0,
+            "average_price": 0,
+            "series": "",
+            "gtt_price": "",
+            "order_entry_time": 0,
+            "oms_order_id": "",
+            "exchange": "NFO",
+            "market_protection_percentage": 0,
+            "exchange_order_id": "",
+            "remaining_quantity": 0,
+            "instrument_token": 46989,
+            "segment": "",
+            "gtt_sl_price": 0,
+            "deposit": 0,
+            "execution_type": "REGULAR",
+            "gtt_target_price": 0,
+            "product": "NRML",
+            "quantity": 65,
+            "user_tag": null,
+            "trigger_price": 0,
+            "is_trailing": false,
+            "lot_size": 65,
+            "amo": false,
+            "order_type": "LIMIT",
+            "average_trade_price": 0,
+            "target_price_type": "absolute",
+            "no_of_legs": null,
+            "location_id_tag": null,
+            "mode": "NEW",
+            "nnf_id": 0,
+            "pro_cli": "CLIENT",
+            "stop_loss_value": null,
+            "order_side": "BUY",
+            "rejection_reason": "",
+            "underlying_token": "26000"
+          }
+        }
+      ],
+      "orders_count": 1,
+      "product_type": "ALL",
+      "sip_eligible": true,
+      "sip_enabled": false,
+      "updated_at": "2026-04-07T21:48:04"
+    }
+  ]
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 48001,
+  "message": "name has already been taken",
+  "data": {}
+}
+```
+
+## Response fields
+
+`data` is the list of all the account's baskets, including the new one.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| basket_id | string | The basket's id (a UUID). |
+| name | string | The basket's name. |
+| basket_type | string | `NORMAL` or `HEDGE`. |
+| orders | array | The basket's legs. Each has an `order_id` and the leg details in `order_info`. |
+| is_executed | boolean | Whether the basket has been sent. |
+| created_on | string | When it was created, as an IST date-time. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 48001 | 400 Bad Request | The name is already taken, or longer than 20 characters. The same code is used when a basket does not exist, so read `message`. | No. Choose another name. |
+
+---
+
+# List baskets
+
+`GET /api/v1/basket`
+
+Returns all the account's baskets with their legs.
+
+- Auth: Bearer token
+
+## Query parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| login_id | string | yes | The trading account (client code). |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/basket?login_id=TST0001" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": [
+    {
+      "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+      "basket_type": "NORMAL",
+      "name": "nifty-hedge",
+      "login_id": "TST0001",
+      "order_type": "ALL",
+      "created_on": "2026-10-08T14:10:11",
+      "is_executed": false,
+      "last_executed_on": null,
+      "orders": [
+        {
+          "order_id": "b0ec535f-8636-49ae-a617-86b5e8aadcef",
+          "order_info": {
+            "login_id": null,
+            "order_status": null,
+            "order_tag": "",
+            "client_id": "TST0001",
+            "exchange_time": 0,
+            "last_activity_reference": 0,
+            "leg_order_indicator": "",
+            "validity": "DAY",
+            "user_order_id": 10002,
+            "square_off?": false,
+            "square_off_value": null,
+            "trading_symbol": "NIFTY26OCT25500CE",
+            "contract_description": {},
+            "special_order": {},
+            "rejection_code": 0,
+            "trailing_stop_loss": null,
+            "trade_price": 0,
+            "display_name": "NIFTY OCT 26 25500 CE",
+            "device": null,
+            "price": 120.5,
+            "filled_quantity": 0,
+            "order_status_info": "",
+            "disclosed_quantity": 0,
+            "average_price": 0,
+            "series": "",
+            "gtt_price": "",
+            "order_entry_time": 0,
+            "oms_order_id": "",
+            "exchange": "NFO",
+            "market_protection_percentage": 0,
+            "exchange_order_id": "",
+            "remaining_quantity": 0,
+            "instrument_token": 46989,
+            "segment": "",
+            "gtt_sl_price": 0,
+            "deposit": 0,
+            "execution_type": "REGULAR",
+            "gtt_target_price": 0,
+            "product": "NRML",
+            "quantity": 65,
+            "user_tag": null,
+            "trigger_price": 0,
+            "is_trailing": false,
+            "lot_size": 65,
+            "amo": false,
+            "order_type": "LIMIT",
+            "average_trade_price": 0,
+            "target_price_type": "absolute",
+            "no_of_legs": null,
+            "location_id_tag": null,
+            "mode": "NEW",
+            "nnf_id": 0,
+            "pro_cli": "CLIENT",
+            "stop_loss_value": null,
+            "order_side": "BUY",
+            "rejection_reason": "",
+            "underlying_token": "26000"
+          }
+        }
+      ],
+      "orders_count": 1,
+      "product_type": "ALL",
+      "sip_eligible": true,
+      "sip_enabled": false,
+      "updated_at": "2026-04-07T21:48:04"
+    }
+  ]
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Each item in `data`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| basket_id | string | The basket's id (a UUID). |
+| name | string | The basket's name. |
+| basket_type | string | `NORMAL` or `HEDGE`. |
+| orders | array | The basket's legs. Each has an `order_id` and the leg details in `order_info`. |
+| is_executed | boolean | Whether the basket has been sent. |
+| created_on | string | When it was created, as an IST date-time. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+
+---
+
+# Rename basket
+
+`PUT /api/v1/basket`
+
+Gives a basket a new name.
+
+- Auth: Bearer token
+
+## Body parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| basket_id | string | yes | The basket's id. |
+| name | string | yes | The new name, up to 20 characters. |
+
+## Example request
+
+```bash
+curl -X PUT "$BASE_URL/api/v1/basket" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+    "name": "nifty-hedge-2"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+    "basket_type": "NORMAL",
+    "name": "nifty-hedge-2",
+    "login_id": "TST0001",
+    "order_type": "ALL",
+    "created_on": "2026-10-08T14:10:11",
+    "is_executed": false,
+    "last_executed_on": null,
+    "orders": [
+      {
+        "order_id": "84c46888-612f-4997-b2a7-94220d697455",
+        "order_info": {
+          "login_id": null,
+          "order_status": null,
+          "order_tag": "",
+          "client_id": "TST0001",
+          "exchange_time": 0,
+          "last_activity_reference": 0,
+          "leg_order_indicator": "",
+          "validity": "DAY",
+          "user_order_id": 10002,
+          "square_off?": false,
+          "square_off_value": null,
+          "trading_symbol": "NIFTY26OCT25500CE",
+          "contract_description": {},
+          "special_order": {},
+          "rejection_code": 0,
+          "trailing_stop_loss": null,
+          "trade_price": 0,
+          "display_name": "NIFTY OCT 26 25500 CE",
+          "device": null,
+          "price": 120.5,
+          "filled_quantity": 0,
+          "order_status_info": "",
+          "disclosed_quantity": 0,
+          "average_price": 0,
+          "series": "",
+          "gtt_price": "",
+          "order_entry_time": 0,
+          "oms_order_id": "",
+          "exchange": "NFO",
+          "market_protection_percentage": 0,
+          "exchange_order_id": "",
+          "remaining_quantity": 0,
+          "instrument_token": 46989,
+          "segment": "",
+          "gtt_sl_price": 0,
+          "deposit": 0,
+          "execution_type": "REGULAR",
+          "gtt_target_price": 0,
+          "product": "NRML",
+          "quantity": 65,
+          "user_tag": null,
+          "trigger_price": 0,
+          "is_trailing": false,
+          "lot_size": 65,
+          "amo": false,
+          "order_type": "LIMIT",
+          "average_trade_price": 0,
+          "target_price_type": "absolute",
+          "no_of_legs": null,
+          "location_id_tag": null,
+          "mode": "NEW",
+          "nnf_id": 0,
+          "pro_cli": "CLIENT",
+          "stop_loss_value": null,
+          "order_side": "BUY",
+          "rejection_reason": "",
+          "underlying_token": "26000"
+        }
+      }
+    ],
+    "orders_count": 2,
+    "product_type": "ALL",
+    "sip_eligible": false,
+    "sip_enabled": false,
+    "updated_at": "2026-04-08T14:27:47"
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 48001,
+  "message": "`name` Basket name restricted to 20 characters",
+  "data": {}
+}
+```
+
+## Response fields
+
+`data` is the renamed basket.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| basket_id | string | The basket's id (a UUID). |
+| name | string | The basket's name. |
+| basket_type | string | `NORMAL` or `HEDGE`. |
+| orders | array | The basket's legs. Each has an `order_id` and the leg details in `order_info`. |
+| is_executed | boolean | Whether the basket has been sent. |
+| created_on | string | When it was created, as an IST date-time. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 48001 | 400 Bad Request | The name is already taken, or longer than 20 characters. The same code is used when a basket does not exist, so read `message`. | No. Choose another name. |
+| 48001 | 400 Bad Request | The basket does not exist. The same code is used when a name is taken, so read `message`. | No |
+
+---
+
+# Delete basket
+
+`DELETE /api/v1/basket`
+
+Deletes a basket and its legs. Orders already sent from it are not affected.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body, sent with the DELETE request.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| basket_id | string | yes | The basket's id. |
+| name | string | yes | The basket's name. |
+
+## Example request
+
+```bash
+curl -X DELETE "$BASE_URL/api/v1/basket" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+    "name": "nifty-hedge"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Basket nifty-hedge deleted successfully",
+  "data": {}
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 48001,
+  "message": "Basket doesnt exists",
+  "data": {}
+}
+```
+
+## Response fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| data | object | Empty on success. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 48001 | 400 Bad Request | The basket does not exist. The same code is used when a name is taken, so read `message`. | No |
+
+---
+
+# Add order to basket
+
+`POST /api/v1/basket/order`
+
+Adds one leg to a basket. The same instrument cannot be added twice. Adding a leg does not place an order; use Execute basket to send the basket.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body. The leg goes inside `order_info`, and every number in it is sent as a string.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| basket_id | string | yes | The basket's id. |
+| name | string | yes | The basket's name. |
+| order_id | string | yes | `null` for a new leg. |
+| order_info.exchange | string | yes | The exchange. |
+| order_info.instrument_token | string | yes | The instrument, as a string. |
+| order_info.oms_order_id | string | no | The broker's order id once the leg has been placed; `null` before that. |
+| order_info.exchange_order_id | string | no | The exchange's order id once the leg has been placed; `null` before that. |
+| order_info.trading_symbol | string | yes | For example `NIFTY26OCT25500CE`. |
+| order_info.underlying_token | string | yes | For options, the index token (NIFTY 50 is `26000`). Do not send it empty. |
+| order_info.series | string | no | The series, for example `EQ`. |
+| order_info.client_id | string | yes | The trading account (client code). |
+| order_info.order_side | string | yes | `BUY` or `SELL`. |
+| order_info.order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM`. |
+| order_info.product | string | yes | `CNC` `MIS` `NRML`. |
+| order_info.quantity | string | yes | Units, as a string. |
+| order_info.price | string | for LIMIT, SL | Price, as a string. Cannot be `0` for `LIMIT` or `SL`. |
+| order_info.trigger_price | string | yes | Trigger price, as a string. `"0"` when not used. |
+| order_info.validity | string | yes | `DAY` or `IOC`. |
+| order_info.disclosed_quantity | string | no | 0 or more, as a string. |
+| order_info.user_order_id | string | yes | Your own id for the leg. |
+| order_info.device | string | yes | `WEB` or `MOBILE`. |
+| order_info.execution_type | string | yes | `REGULAR`. |
+
+## Example request
+
+```bash
+curl -X POST "$BASE_URL/api/v1/basket/order" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+    "name": "nifty-hedge",
+    "order_id": null,
+    "order_info": {
+      "exchange": "NFO",
+      "instrument_token": "46989",
+      "trading_symbol": "NIFTY26OCT25500CE",
+      "underlying_token": "26000",
+      "series": "",
+      "client_id": "TST0001",
+      "order_side": "BUY",
+      "order_type": "LIMIT",
+      "product": "NRML",
+      "quantity": "65",
+      "price": "120.50",
+      "trigger_price": "0",
+      "validity": "DAY",
+      "disclosed_quantity": "0",
+      "user_order_id": "10006",
+      "device": "WEB",
+      "execution_type": "REGULAR"
+    }
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+    "basket_type": "NORMAL",
+    "name": "nifty-hedge",
+    "login_id": "TST0001",
+    "order_type": "ALL",
+    "created_on": "2026-10-08T14:10:11",
+    "is_executed": false,
+    "last_executed_on": null,
+    "orders": [
+      {
+        "order_id": "953691b5-ab72-44df-9434-b57677e85b44",
+        "order_info": {
+          "trading_symbol": "NIFTY26OCT25500CE",
+          "quantity": 65,
+          "price": 120.5,
+          "login_id": null,
+          "order_status": null,
+          "order_tag": "",
+          "client_id": "TST0001",
+          "exchange_time": 0,
+          "last_activity_reference": 0,
+          "leg_order_indicator": "",
+          "validity": "DAY",
+          "user_order_id": 10002,
+          "square_off?": false,
+          "square_off_value": null,
+          "contract_description": {},
+          "special_order": {},
+          "rejection_code": 0,
+          "trailing_stop_loss": null,
+          "trade_price": 0,
+          "display_name": "NIFTY OCT 26 25500 CE",
+          "device": null,
+          "filled_quantity": 0,
+          "order_status_info": "",
+          "disclosed_quantity": 0,
+          "average_price": 0,
+          "series": "",
+          "gtt_price": "",
+          "order_entry_time": 0,
+          "oms_order_id": "",
+          "exchange": "NFO",
+          "market_protection_percentage": 0,
+          "exchange_order_id": "",
+          "remaining_quantity": 0,
+          "instrument_token": 46989,
+          "segment": "",
+          "gtt_sl_price": 0,
+          "deposit": 0,
+          "execution_type": "REGULAR",
+          "gtt_target_price": 0,
+          "product": "NRML",
+          "user_tag": null,
+          "trigger_price": 0,
+          "is_trailing": false,
+          "lot_size": 65,
+          "amo": false,
+          "order_type": "LIMIT",
+          "average_trade_price": 0,
+          "target_price_type": "absolute",
+          "no_of_legs": null,
+          "location_id_tag": null,
+          "mode": "NEW",
+          "nnf_id": 0,
+          "pro_cli": "CLIENT",
+          "stop_loss_value": null,
+          "order_side": "BUY",
+          "rejection_reason": "",
+          "underlying_token": "26000"
+        }
+      }
+    ],
+    "orders_count": 2,
+    "product_type": "ALL",
+    "sip_eligible": false,
+    "sip_enabled": false,
+    "updated_at": "2026-04-08T14:18:23"
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 46001,
+  "message": "Instrumetn already added",
+  "data": {}
+}
+```
+
+## Response fields
+
+`data` is the updated basket. Keep each leg's `order_id`: you need it to edit or remove the leg.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| basket_id | string | The basket's id (a UUID). |
+| name | string | The basket's name. |
+| basket_type | string | `NORMAL` or `HEDGE`. |
+| orders | array | The basket's legs. Each has an `order_id` and the leg details in `order_info`. |
+| is_executed | boolean | Whether the basket has been sent. |
+| created_on | string | When it was created, as an IST date-time. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 48001 | 400 Bad Request | The basket does not exist. The same code is used when a name is taken, so read `message`. | No |
+| 46001 | 400 Bad Request | The instrument is already in the basket. | No |
+
+---
+
+# Edit order in basket
+
+`PUT /api/v1/basket/order`
+
+Changes one leg of a basket, for example its quantity or price.
+
+- Auth: Bearer token
+
+## Body parameters
+
+The same body as Add order to basket, with the leg's `order_id`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| basket_id | string | yes | The basket's id. |
+| name | string | yes | The basket's name. |
+| order_id | string | yes | The leg's id: `orders[].order_id` in the basket response. |
+| order_info.exchange | string | yes | The exchange. |
+| order_info.instrument_token | string | yes | The instrument, as a string. |
+| order_info.oms_order_id | string | no | The broker's order id once the leg has been placed; `null` before that. |
+| order_info.exchange_order_id | string | no | The exchange's order id once the leg has been placed; `null` before that. |
+| order_info.trading_symbol | string | yes | For example `NIFTY26OCT25500CE`. |
+| order_info.underlying_token | string | yes | For options, the index token (NIFTY 50 is `26000`). Do not send it empty. |
+| order_info.series | string | no | The series, for example `EQ`. |
+| order_info.client_id | string | yes | The trading account (client code). |
+| order_info.order_side | string | yes | `BUY` or `SELL`. |
+| order_info.order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM`. |
+| order_info.product | string | yes | `CNC` `MIS` `NRML`. |
+| order_info.quantity | string | yes | Units, as a string. |
+| order_info.price | string | for LIMIT, SL | Price, as a string. Cannot be `0` for `LIMIT` or `SL`. |
+| order_info.trigger_price | string | yes | Trigger price, as a string. `"0"` when not used. |
+| order_info.validity | string | yes | `DAY` or `IOC`. |
+| order_info.disclosed_quantity | string | no | 0 or more, as a string. |
+| order_info.user_order_id | string | yes | Your own id for the leg. |
+| order_info.device | string | yes | `WEB` or `MOBILE`. |
+| order_info.execution_type | string | yes | `REGULAR`. |
+
+## Example request
+
+```bash
+curl -X PUT "$BASE_URL/api/v1/basket/order" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+    "name": "nifty-hedge",
+    "order_id": "953691b5-ab72-44df-9434-b57677e85b44",
+    "order_info": {
+      "exchange": "NFO",
+      "instrument_token": "46989",
+      "trading_symbol": "NIFTY26OCT25500CE",
+      "underlying_token": "26000",
+      "series": "",
+      "client_id": "TST0001",
+      "order_side": "BUY",
+      "order_type": "LIMIT",
+      "product": "NRML",
+      "quantity": "130",
+      "price": "120.50",
+      "trigger_price": "0",
+      "validity": "DAY",
+      "disclosed_quantity": "0",
+      "user_order_id": "10006",
+      "device": "WEB",
+      "execution_type": "REGULAR"
+    }
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+    "basket_type": "NORMAL",
+    "name": "nifty-hedge",
+    "login_id": "TST0001",
+    "order_type": "ALL",
+    "created_on": "2026-10-08T14:10:11",
+    "is_executed": false,
+    "last_executed_on": null,
+    "orders": [
+      {
+        "order_id": "84c46888-612f-4997-b2a7-94220d697455",
+        "order_info": {
+          "login_id": null,
+          "order_status": null,
+          "order_tag": "",
+          "client_id": "TST0001",
+          "exchange_time": 0,
+          "last_activity_reference": 0,
+          "leg_order_indicator": "",
+          "validity": "DAY",
+          "user_order_id": 10002,
+          "square_off?": false,
+          "square_off_value": null,
+          "trading_symbol": "NIFTY26OCT25500CE",
+          "contract_description": {},
+          "special_order": {},
+          "rejection_code": 0,
+          "trailing_stop_loss": null,
+          "trade_price": 0,
+          "display_name": "NIFTY OCT 26 25500 CE",
+          "device": null,
+          "price": 120.5,
+          "filled_quantity": 0,
+          "order_status_info": "",
+          "disclosed_quantity": 0,
+          "average_price": 0,
+          "series": "",
+          "gtt_price": "",
+          "order_entry_time": 0,
+          "oms_order_id": "",
+          "exchange": "NFO",
+          "market_protection_percentage": 0,
+          "exchange_order_id": "",
+          "remaining_quantity": 0,
+          "instrument_token": 46989,
+          "segment": "",
+          "gtt_sl_price": 0,
+          "deposit": 0,
+          "execution_type": "REGULAR",
+          "gtt_target_price": 0,
+          "product": "NRML",
+          "quantity": 65,
+          "user_tag": null,
+          "trigger_price": 0,
+          "is_trailing": false,
+          "lot_size": 65,
+          "amo": false,
+          "order_type": "LIMIT",
+          "average_trade_price": 0,
+          "target_price_type": "absolute",
+          "no_of_legs": null,
+          "location_id_tag": null,
+          "mode": "NEW",
+          "nnf_id": 0,
+          "pro_cli": "CLIENT",
+          "stop_loss_value": null,
+          "order_side": "BUY",
+          "rejection_reason": "",
+          "underlying_token": "26000"
+        }
+      }
+    ],
+    "orders_count": 3,
+    "product_type": "ALL",
+    "sip_eligible": false,
+    "sip_enabled": false,
+    "updated_at": "2026-04-08T14:18:23"
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 48004,
+  "message": "`order_info` order price cannot be zero in SL/LIMIT order",
+  "data": {}
+}
+```
+
+## Response fields
+
+`data` is the updated basket.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| basket_id | string | The basket's id (a UUID). |
+| name | string | The basket's name. |
+| basket_type | string | `NORMAL` or `HEDGE`. |
+| orders | array | The basket's legs. Each has an `order_id` and the leg details in `order_info`. |
+| is_executed | boolean | Whether the basket has been sent. |
+| created_on | string | When it was created, as an IST date-time. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 48001 | 400 Bad Request | The basket does not exist. The same code is used when a name is taken, so read `message`. | No |
+| 48004 | 400 Bad Request | The leg is not valid, for example a zero price on a `LIMIT` or `SL` leg. | No |
+
+---
+
+# Remove order from basket
+
+`DELETE /api/v1/basket/order`
+
+Removes one leg from a basket.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body, sent with the DELETE request.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| basket_id | string | yes | The basket's id. |
+| name | string | yes | The basket's name. |
+| order_id | string | yes | The leg's id: `orders[].order_id` in the basket response. |
+
+## Example request
+
+```bash
+curl -X DELETE "$BASE_URL/api/v1/basket/order" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+    "name": "nifty-hedge",
+    "order_id": "953691b5-ab72-44df-9434-b57677e85b44"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": [
+    {
+      "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+      "basket_type": "NORMAL",
+      "name": "nifty-hedge",
+      "login_id": "TST0001",
+      "order_type": "ALL",
+      "created_on": "2026-10-08T14:10:11",
+      "is_executed": false,
+      "last_executed_on": null,
+      "orders": [
+        {
+          "order_id": "b0ec535f-8636-49ae-a617-86b5e8aadcef",
+          "order_info": {
+            "login_id": null,
+            "order_status": null,
+            "order_tag": "",
+            "client_id": "TST0001",
+            "exchange_time": 0,
+            "last_activity_reference": 0,
+            "leg_order_indicator": "",
+            "validity": "DAY",
+            "user_order_id": 10002,
+            "square_off?": false,
+            "square_off_value": null,
+            "trading_symbol": "NIFTY26OCT25500CE",
+            "contract_description": {},
+            "special_order": {},
+            "rejection_code": 0,
+            "trailing_stop_loss": null,
+            "trade_price": 0,
+            "display_name": "NIFTY OCT 26 25500 CE",
+            "device": null,
+            "price": 120.5,
+            "filled_quantity": 0,
+            "order_status_info": "",
+            "disclosed_quantity": 0,
+            "average_price": 0,
+            "series": "",
+            "gtt_price": "",
+            "order_entry_time": 0,
+            "oms_order_id": "",
+            "exchange": "NFO",
+            "market_protection_percentage": 0,
+            "exchange_order_id": "",
+            "remaining_quantity": 0,
+            "instrument_token": 46989,
+            "segment": "",
+            "gtt_sl_price": 0,
+            "deposit": 0,
+            "execution_type": "REGULAR",
+            "gtt_target_price": 0,
+            "product": "NRML",
+            "quantity": 65,
+            "user_tag": null,
+            "trigger_price": 0,
+            "is_trailing": false,
+            "lot_size": 65,
+            "amo": false,
+            "order_type": "LIMIT",
+            "average_trade_price": 0,
+            "target_price_type": "absolute",
+            "no_of_legs": null,
+            "location_id_tag": null,
+            "mode": "NEW",
+            "nnf_id": 0,
+            "pro_cli": "CLIENT",
+            "stop_loss_value": null,
+            "order_side": "BUY",
+            "rejection_reason": "",
+            "underlying_token": "26000"
+          }
+        }
+      ],
+      "orders_count": 1,
+      "product_type": "ALL",
+      "sip_eligible": true,
+      "sip_enabled": false,
+      "updated_at": "2026-04-07T21:48:04"
+    }
+  ]
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+`data` is the list of baskets.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| basket_id | string | The basket's id (a UUID). |
+| name | string | The basket's name. |
+| basket_type | string | `NORMAL` or `HEDGE`. |
+| orders | array | The basket's legs. Each has an `order_id` and the leg details in `order_info`. |
+| is_executed | boolean | Whether the basket has been sent. |
+| created_on | string | When it was created, as an IST date-time. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 48001 | 400 Bad Request | The basket does not exist. The same code is used when a name is taken, so read `message`. | No |
+
+---
+
+# Execute basket
+
+`POST /api/v1/basket/orders/kart`
+
+Sends every leg of a basket to the exchange in one call. Legs are sent one by one and are not all-or-nothing: some can fill while others are refused.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| basket_id | string | yes | The basket's id. |
+| name | string | yes | The basket's name. |
+| client_id | string | yes | The trading account (client code). |
+| execution_type | string | yes | `NML` (normal). |
+| square_off | boolean | yes | `true` sends the legs as square-off orders. Default `false`. |
+| execution_state | boolean | yes | `true` to send the basket. |
+
+## Example request
+
+```bash
+curl -X POST "$BASE_URL/api/v1/basket/orders/kart" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basket_id": "0b4f2c1e-7d3a-4c8e-9f21-6a5b3c2d1e0f",
+    "name": "nifty-hedge",
+    "client_id": "TST0001",
+    "execution_type": "NML",
+    "square_off": false,
+    "execution_state": true
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "basket executed.",
+  "data": {
+    "is_executed": true,
+    "success": [
+      "2027e9df-da7f-422c-882d-94b658cf822f",
+      "8e12c264-c743-4348-960b-66bcc9ce0125"
+    ],
+    "failure": []
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 49002,
+  "message": "instrument `SBIN-EQ` is disabled for hedging",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| is_executed | boolean | Whether the basket was sent. |
+| success | array of string | Leg ids that were placed. |
+| failure | array of string | Leg ids that were refused. Check this even on a success response. |
+
+> **No automatic undo.** If some legs are refused, the ones that filled stay open. Check `failure` and the order book, and handle any open legs yourself.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 48001 | 400 Bad Request | The basket does not exist. The same code is used when a name is taken, so read `message`. | No |
+| 49002 | 400 Bad Request | An instrument in the basket cannot be used, for example it is not allowed in a hedge basket (an options basket where the hedge leg is placed first, to lower the margin). | No |
+
+---
+
+# Create GTT order
+
+`POST /api/v1/event/gtt`
+
+Creates a GTT (good-till-triggered) order: an order that waits until the price reaches your trigger, for up to a year. A one-cancels-other (`oco`) GTT holds a stop-loss and a target; when one fires, the other is removed.
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body. The order details go inside `order`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| expiry_time | string | yes | Last day the trigger stays active, as `YYYY-MM-DD`. Up to a year ahead. |
+| action_type | string | yes | `single_order` for one trigger, `oco` for a stop-loss plus a target. |
+| order.client_id | string | yes | The trading account (client code). |
+| order.exchange | string | yes | The exchange. |
+| order.instrument_token | integer | yes | The instrument. |
+| order.order_side | string | yes | `BUY` or `SELL` for the order placed when the trigger fires. |
+| order.order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM`. |
+| order.product | string | yes | `CNC` `MIS` `NRML`. Both `MIS` and `NRML` are allowed for F&O. |
+| order.quantity | integer | yes | Units. |
+| order.price | string | yes | Limit price of the order placed when the trigger fires. |
+| order.trigger_price | number | yes | The trigger. For `oco`, this is the target trigger. |
+| order.sl_trigger_price | number | for oco | Stop-loss trigger. Must not be `0` or equal to the target trigger. |
+| order.sl_order_price | number | for oco | Stop-loss limit price. |
+| order.sl_order_quantity | integer | for oco | Stop-loss quantity. |
+| order.target_trigger_price | number | no | Target trigger. |
+| order.target_price | string | no | Target limit price, as a decimal string. |
+| order.target_quantity | integer | no | Target quantity. |
+| order.market_protection_percentage | number | no | Default `0`. |
+| order.user_order_id | integer | yes | Your own id. |
+| order.device | string | yes | `WEB` or `MOBILE`. |
+
+## Example request
+
+```bash
+curl -X POST "$BASE_URL/api/v1/event/gtt" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "expiry_time": "2027-10-08",
+    "action_type": "oco",
+    "order": {
+      "client_id": "TST0001",
+      "exchange": "NFO",
+      "instrument_token": 46989,
+      "order_side": "SELL",
+      "order_type": "LIMIT",
+      "product": "NRML",
+      "quantity": 65,
+      "price": "142.50",
+      "trigger_price": 143,
+      "sl_trigger_price": 105.5,
+      "sl_order_price": 105,
+      "sl_order_quantity": 65,
+      "target_trigger_price": 143,
+      "target_price": "142.50",
+      "target_quantity": 65,
+      "market_protection_percentage": 0,
+      "user_order_id": 10007,
+      "device": "WEB"
+    }
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "GTT created successfully",
+  "data": {
+    "id": "3bdb9a54-06a8-4d76-bd75-8a57a5e401f5"
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 45000,
+  "message": "stop-loss trigger price cannot be equal to target trigger price",
+  "data": {}
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | string | The GTT's id (a UUID). Keep it to modify or cancel the trigger. |
+
+> **How `oco` reads the fields.** The stop-loss goes in the `sl_*` fields. The top-level `trigger_price` and `price` are read as the target, so they must differ from `sl_trigger_price`. A stop-only exit is a `single_order` with the stop in `trigger_price`.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A field fails validation. `message` names the field. | No |
+| 45000 | 400 Bad Request | The trigger was refused. Read `message`, for example equal stop-loss and target triggers. | No |
+
+---
+
+# List GTT orders
+
+`GET /api/v1/event/gtt/{client_id}`
+
+Returns the account's GTT orders, waiting and finished.
+
+- Auth: Bearer token
+
+## Parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id (in path) | string | yes | The trading account (client code). |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/event/gtt/TST0001" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": [
+    {
+      "id": "3bdb9a54-06a8-4d76-bd75-8a57a5e401f5",
+      "action_type": "oco",
+      "status": "TRIGGERED",
+      "client_id": "TST0001",
+      "expiry_time": "2027-10-08",
+      "created_at": "2026-10-08 14:35:58",
+      "updated_at": "2026-10-09 09:22:39",
+      "reject_reason": "",
+      "order": {
+        "trading_symbol": "NIFTY26OCT25500CE",
+        "exchange": "NFO",
+        "instrument_token": 46989,
+        "order_side": "SELL",
+        "product": "NRML",
+        "quantity": 65,
+        "price": 142.5,
+        "trigger_price": 143,
+        "sl_trigger_price": 105.5,
+        "target_trigger_price": 0,
+        "disclosed_qty": 0,
+        "display_name": "NIFTY OCT 26 25500 CE",
+        "execution_type": "",
+        "mode": "NEW",
+        "order_type": "LIMIT",
+        "pro_cli": "CLIENT",
+        "prod_type": "NRML",
+        "segment": "FutOpt",
+        "sl_order_price": 0,
+        "sl_order_quantity": 0,
+        "square_off_price": 0,
+        "token": 46989,
+        "trailing_stop_loss": 0,
+        "validity": "DAY",
+        "vendor_code": "0"
+      },
+      "login_id": "TST0001",
+      "reject_code": 0,
+      "source": null,
+      "tags": null,
+      "type": "GTTStock"
+    }
+  ]
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request Unauthorised",
+  "data": {}
+}
+```
+
+## Response fields
+
+Each item in `data`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | string | The GTT's id. |
+| status | string | `ACTIVE` (waiting) or `TRIGGERED` (fired). |
+| action_type | string | `single_order` or `oco`. |
+| expiry_time | string | Last active day. |
+| order | object | The order details, as created. |
+| reject_reason | string | Why the trigger was refused, when it was. |
+
+> **Reading an `oco` back.** `order.target_trigger_price` comes back as `0`. The target is in `order.trigger_price` and the stop-loss in `order.sl_trigger_price`.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 45000 | 400 Bad Request | "Error from backend: (500)-no gtt data found": the account has no GTTs. The API returns this error instead of an empty list. | No. Treat as an empty list. |
+
+---
+
+# Modify GTT order
+
+`PUT /api/v1/event/gtt`
+
+Changes a waiting GTT order, for example its trigger or price.
+
+- Auth: Bearer token
+
+## Body parameters
+
+The same body as Create GTT order, plus the GTT's `id`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| id | string | yes | The GTT's id, from Create GTT or List GTTs. |
+| expiry_time | string | yes | Last active day, as `YYYY-MM-DD`. |
+| action_type | string | yes | `single_order` or `oco`. An `oco` can be modified: send its stop-loss (`sl_*`) and target fields too. |
+| order.client_id | string | yes | The trading account (client code). |
+| order.exchange | string | yes | The exchange. |
+| order.instrument_token | integer | yes | The instrument. |
+| order.order_side | string | yes | `BUY` or `SELL` for the order placed when the trigger fires. |
+| order.order_type | string | yes | `LIMIT` `MARKET` `SL` `SLM`. |
+| order.product | string | yes | `CNC` `MIS` `NRML`. Both `MIS` and `NRML` are allowed for F&O. |
+| order.quantity | integer | yes | Units. |
+| order.price | string | yes | Limit price of the order placed when the trigger fires. |
+| order.trigger_price | number | yes | The trigger. For `oco`, this is the target trigger. |
+| order.sl_trigger_price | number | for oco | Stop-loss trigger. Must not be `0` or equal to the target trigger. |
+| order.sl_order_price | number | for oco | Stop-loss limit price. |
+| order.sl_order_quantity | integer | for oco | Stop-loss quantity. |
+| order.target_trigger_price | number | no | Target trigger. |
+| order.target_price | string | no | Target limit price, as a decimal string. |
+| order.target_quantity | integer | no | Target quantity. |
+| order.market_protection_percentage | number | no | Default `0`. |
+| order.user_order_id | integer | yes | Your own id. |
+| order.device | string | yes | `WEB` or `MOBILE`. |
+
+## Example request
+
+```bash
+curl -X PUT "$BASE_URL/api/v1/event/gtt" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "id": "3bdb9a54-06a8-4d76-bd75-8a57a5e401f5",
+    "expiry_time": "2027-10-08",
+    "action_type": "single_order",
+    "order": {
+      "client_id": "TST0001",
+      "exchange": "NFO",
+      "instrument_token": 46989,
+      "order_side": "SELL",
+      "order_type": "LIMIT",
+      "product": "NRML",
+      "quantity": 65,
+      "price": "107.50",
+      "trigger_price": 108,
+      "sl_trigger_price": 0,
+      "sl_order_price": 0,
+      "sl_order_quantity": 0,
+      "target_trigger_price": 0,
+      "target_price": "0",
+      "target_quantity": 0,
+      "market_protection_percentage": 0,
+      "user_order_id": 10007,
+      "device": "WEB"
+    }
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "gtt request modified successfully",
+  "data": {
+    "id": "3bdb9a54-06a8-4d76-bd75-8a57a5e401f5"
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 45000,
+  "message": "Error from backend: (1600)-cannot modify, no data found with this id",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | string | The GTT's id. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A field fails validation. `message` names the field. | No |
+| 45000 | 400 Bad Request | The trigger was refused. Read `message`, for example equal stop-loss and target triggers. | No |
+
+---
+
+# Cancel GTT order
+
+`DELETE /api/v1/event/gtt/{client_id}/{id}`
+
+Removes a waiting GTT order.
+
+- Auth: Bearer token
+
+## Parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id (in path) | string | yes | The trading account (client code). |
+| id (in path) | string | yes | The GTT's id, from Create GTT or List GTTs. |
+
+## Example request
+
+```bash
+curl -X DELETE "$BASE_URL/api/v1/event/gtt/TST0001/3bdb9a54-06a8-4d76-bd75-8a57a5e401f5" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "gtt deleted successfully",
+  "data": {
+    "id": "3bdb9a54-06a8-4d76-bd75-8a57a5e401f5"
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 45000,
+  "message": "already triggered gtt order cannot be cancelled",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data` on a success response.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | string | The GTT that was removed. |
+
+> **"Already triggered" means an order was placed.** The trigger is gone, but its order may be open or filled. Check the order book and cancel or exit that order if you still want out. **"Event id not found"**: check the `id` and `client_id`; if both are right, the GTT is already gone.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 45000 | 400 Bad Request | "already triggered gtt order cannot be cancelled": the GTT already placed its order. "event id not found": wrong id, or already gone. | No. Check the order book for the placed order. |
+
+---
+
+# Positions
+
+`GET /api/v1/positions`
+
+Lists the account's positions, with buy and sell totals, net quantity, last price and realised profit or loss. A contract appears once per product (for example once as MIS and once as NRML).
+
+- Auth: Bearer token
+
+## Query parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+| type | string | yes | `live` for today's (day-wise) positions, `historical` for net-wise positions, including ones carried from earlier days. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/positions?client_id=TST0001&type=live" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": [
+    {
+      "trading_symbol": "NIFTY26OCT25500CE",
+      "exchange": "NFO",
+      "instrument_token": 46989,
+      "product": "NRML",
+      "net_quantity": 65,
+      "buy_quantity": 65,
+      "sell_quantity": 0,
+      "average_buy_price": 120.5,
+      "average_sell_price": 0,
+      "buy_amount": 7832.5,
+      "sell_amount": 0,
+      "net_amount": -7832.5,
+      "ltp": 128.3,
+      "previous_close": 116.1,
+      "realized_mtm": 0,
+      "lotsize": 65,
+      "client_id": "TST0001",
+      "symbol": "NIFTY",
+      "token": 46989,
+      "cf_sell_quantity": 0,
+      "expiry": "27OCT26",
+      "v_login_id": "TST0001",
+      "cf_buy_amount": 0,
+      "display_name": "NIFTY OCT 26 25500 CE",
+      "multiplier": 1,
+      "cf_sell_amount": 0,
+      "pro_cli": "CLIENT",
+      "actual_cf_buy_amount": 0,
+      "net_amount_mtm": -7832.5,
+      "actual_average_buy_price": 0,
+      "segment": null,
+      "actual_average_sell_price": 0,
+      "actual_cf_sell_amount": 0,
+      "average_price": 0,
+      "prod_type": "NRML",
+      "short_name": "NIFTY",
+      "cf_buy_quantity": 0
+    }
+  ]
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 44000,
+  "message": "`type` is invalid",
+  "data": {}
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request forbidden",
+  "data": {}
+}
+```
+
+## Response fields
+
+Each item in `data`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| trading_symbol | string | The contract's symbol. |
+| exchange | string | The exchange. |
+| instrument_token | integer | The exchange's token for the contract. |
+| product | string | `CNC` `MIS` `NRML` `CO` `BO`. One row per product. |
+| net_quantity | integer | Bought minus sold. Positive is long, negative is short, `0` is closed. |
+| buy_quantity | integer | Total bought. |
+| sell_quantity | integer | Total sold. |
+| average_buy_price | number | Average buy price. For a short position, read `average_sell_price` instead. |
+| average_sell_price | number | Average sell price. |
+| ltp | number | Last traded price. |
+| realized_mtm | number | Realised profit or loss so far. |
+| lotsize | integer | Lot size of the contract. |
+| cf_buy_quantity | integer | Quantity bought on earlier days and carried into today (carry forward). |
+| cf_sell_quantity | integer | Quantity sold on earlier days and carried into today. |
+| cf_buy_amount | number | Value of the carried-forward buys. |
+| cf_sell_amount | number | Value of the carried-forward sells. |
+| net_amount_mtm | number | Net amount used for mark-to-market. |
+| actual_average_buy_price | number | The average buy price used to work out P&L (not the day's MTM price). |
+| multiplier | integer | Contract multiplier (1 for most contracts). |
+| prod_type | string | The product again, under another name. |
+
+> **Carried positions at night.** Between 00:30 and 01:00 IST (after MCX closes) the `live` list can be empty while positions carried overnight still exist. Read `historical` to see them.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | `type` is missing or not `live` / `historical`. | No |
+
+---
+
+# Holdings
+
+`GET /api/v1/holdings`
+
+Lists the shares held in the demat account, with quantity, average buy price and last price.
+
+- Auth: Bearer token
+
+## Query parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+| product_code | string | no | `CNC`. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/holdings?client_id=TST0001&product_code=CNC" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "holdings": [
+      {
+        "trading_symbol": "NHPC-EQ",
+        "exchange": "NSE",
+        "isin": "INE848E01016",
+        "token": 17400,
+        "quantity": 10,
+        "used_quantity": 0,
+        "collateral_quantity": "0",
+        "buy_avg": 75.67,
+        "actual_buy_avg": "76.28",
+        "ltp": 76.64,
+        "previous_close": 75.67,
+        "product": "CNC",
+        "t1_quantity": 0,
+        "client_id": "TST0001",
+        "branch_code": "",
+        "buy_avg_mtm": 0,
+        "display_name": "NHPC",
+        "expiry": "0",
+        "instrument_details": {
+          "exchange": 1,
+          "instrument_name": "EQ",
+          "instrument_token": 17400,
+          "trading_symbol": "NHPC-EQ"
+        },
+        "short_name": "NHPC",
+        "symbol": "NHPC-EQ",
+        "t0_price": 0,
+        "t0_quantity": 0,
+        "t1_price": 0,
+        "t2_price": 0,
+        "t2_quantity": 0
+      }
+    ]
+  }
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request forbidden",
+  "data": {}
+}
+```
+
+## Response fields
+
+Each item in `data.holdings`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| trading_symbol | string | The stock's symbol. |
+| isin | string | The ISIN. |
+| token | integer | The instrument token. Called `token` here, `instrument_token` elsewhere. |
+| quantity | integer | Shares held. |
+| used_quantity | integer | Shares already sold or blocked today. |
+| collateral_quantity | string | Shares pledged as collateral, as a string. |
+| buy_avg | number | Average buy price used for mark-to-market (MTM). |
+| actual_buy_avg | string | Average buy price used for profit and loss, as a string. |
+| t1_quantity | integer | Shares bought but not yet settled (T+1). |
+| ltp | number | Last traded price. |
+| t2_quantity | integer | Shares bought but not yet settled. |
+| t0_quantity | integer | Shares bought today. |
+| instrument_details | object | Exchange code, token and names of the stock. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 44000 | 400 Bad Request | A query value is invalid. | No. Fix the request. |
+
+---
+
+# Convert position
+
+`PUT /api/v1/position/convert`
+
+Moves all or part of an open position from one product to another, for example from MIS (intraday) to CNC (delivery) or NRML (carry forward).
+
+- Auth: Bearer token
+
+## Body parameters
+
+JSON body.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+| exchange | string | yes | The exchange. |
+| instrument_token | integer | yes | The instrument, as a number. |
+| order_side | string | yes | The position's side: `BUY` for a long position, `SELL` for a short one. |
+| product | string | yes | The current product: `CNC` `MIS` `NRML` `MTF`. |
+| new_product | string | yes | The product to move to: `CNC` `MIS` `NRML` `MTF`. |
+| quantity | integer | yes | How much to move. Above 0. |
+| validity | string | yes | `DAY` or `IOC`. |
+| price | number | no | Optional. The conversion works without it. |
+| oms_order_id | string | no | Optional. The conversion works without it. |
+
+## Example request
+
+```bash
+curl -X PUT "$BASE_URL/api/v1/position/convert" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_id": "TST0001",
+    "exchange": "NFO",
+    "instrument_token": 46989,
+    "order_side": "BUY",
+    "product": "MIS",
+    "new_product": "NRML",
+    "quantity": 65,
+    "validity": "DAY"
+  }'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "Conversion completed",
+  "data": {}
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "error_code": 45000,
+  "message": "Error from backend: (1013)-template is not assigned for this client",
+  "data": {}
+}
+```
+
+## Response fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| data | object | Empty on success. Check Positions for the new product. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 45000 | 400 Bad Request | The conversion was refused. Read `message`. "template is not assigned" means the account is not enabled for that product or segment. | No |
+
+---
+
+# Quotes
+
+`GET /api/v1/marketdata/{exchange}/{segment}/{token}`
+
+Returns a snapshot quote for one instrument: last price, open, high, low, close, best bid and ask, and volume. For prices that update live, use the market data stream.
+
+- Auth: Bearer token
+
+## Parameters
+
+Path values. For MCX, use exchange `MCX` with the `FutOpt` segment.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| exchange (in path) | string | yes | `NSE` `BSE` or `MCX`. For F&O use `NSE` (NFO) or `BSE` (BFO) with the `FutOpt` segment. |
+| segment (in path) | string | yes | `Capital` for cash equity (CM), `FutOpt` for futures and options. |
+| token (in path) | string | yes | The instrument token. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/marketdata/NSE/FutOpt/46989" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "instrument_token": 46989,
+    "exchange": "NSE",
+    "last_trade_price": 128.3,
+    "last_trade_qty": 65,
+    "last_trade_time": 1791448126,
+    "open_price": 118,
+    "high_price": 131.45,
+    "low_price": 114.2,
+    "close_price": 116.1,
+    "average_trade_price": 123.8,
+    "bid_price": 12825,
+    "bid_qty": 1300,
+    "ask_price": 12835,
+    "ask_qty": 975,
+    "total_buy_qty": 248300,
+    "total_sell_qty": 199420,
+    "trade_volume": 18452300,
+    "yearly_high": 41250,
+    "yearly_low": 520,
+    "exchange_timestamp": 1791448126
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "status": "error",
+  "message": "Invalid parameters",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| last_trade_price | number | Last traded price, in rupees. |
+| open_price | number | Today's open, in rupees. |
+| high_price | number | Today's high, in rupees. |
+| low_price | number | Today's low, in rupees. |
+| close_price | number | Previous close, in rupees. |
+| bid_price | number | Best bid, **in paise** (divide by 100 for rupees), unlike the prices above. |
+| ask_price | number | Best ask, in paise. |
+| yearly_high | number | 52-week high, in paise. |
+| trade_volume | integer | Volume traded today. |
+| last_trade_time | integer | Time of the last trade, in Unix seconds. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| – | 400 Bad Request | `Invalid parameters`: a wrong exchange, segment or token. This error has no `error_code`. | No |
+
+---
+
+# Option chain
+
+`GET /api/v1/optionchain/{exchange}`
+
+Returns the call and put contracts around a price for an underlying, grouped by expiry. With `num` 6 and `price` 25500, you get 3 strikes above 25500 and 3 below.
+
+- Auth: Bearer token
+
+## Parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| exchange (in path) | string | yes | `NFO` or `BFO`. |
+| token (in query) | integer | yes | The underlying's token, for example `26000` for NIFTY 50. |
+| num (in query) | integer | yes | How many strikes to return around `price`. |
+| price (in query) | number | yes | The price to centre the strikes on, usually the underlying's last price. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/optionchain/NFO?token=26000&num=6&price=25500" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "error": {
+    "code": 0,
+    "message": ""
+  },
+  "result": [
+    {
+      "expiry_date": "27OCT26",
+      "strikes": [
+        {
+          "strike_price": 25500,
+          "call_option": {
+            "token": "46989",
+            "exchange": "NFO",
+            "trading_symbol": "NIFTY26OCT25500CE",
+            "strike_price": 25500,
+            "close_price": "116.1",
+            "expiry_raw": "1477578600",
+            "is_weekly": false,
+            "company": "NIFTY",
+            "symbol": "NIFTY26OCT25500CE",
+            "display_name": "NIFTY OCT 26 25500 CE",
+            "ExpiryRaw": "1477578600",
+            "instrument_name": ""
+          },
+          "put_option": {
+            "token": "46990",
+            "exchange": "NFO",
+            "trading_symbol": "NIFTY26OCT25500PE",
+            "strike_price": 25500,
+            "close_price": "98.4",
+            "expiry_raw": "1477578600",
+            "is_weekly": false,
+            "company": "NIFTY",
+            "symbol": "NIFTY26OCT25500PE",
+            "display_name": "NIFTY OCT 26 25500 PE",
+            "ExpiryRaw": "1477578600",
+            "instrument_name": ""
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+404 Not Found:
+
+```json
+{
+  "error": {
+    "code": 404,
+    "message": "Invalid UnderLyingtoken: 16821"
+  },
+  "result": ""
+}
+```
+
+## Response fields
+
+This endpoint uses its own envelope: `error` and `result`. `result` has one item per expiry.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| expiry_date | string | The expiry, for example `27OCT26`. |
+| strikes[].strike_price | number | The strike. |
+| strikes[].call_option.token | string | Token of the call contract. |
+| strikes[].put_option.token | string | Token of the put contract. `put_option` has the same fields as `call_option`. |
+| strikes[].call_option.close_price | string | Previous close of the call, as a string. No live price; use Quotes or the stream. |
+| strikes[].call_option.expiry_raw | string | Not plain Unix time. It counts seconds from 1 Jan 1980 (the NSE epoch), so read as Unix time it lands about 10 years early. For the date, use `expiry_date` on the expiry group. |
+| strikes[].call_option.ExpiryRaw | string | The same value as `expiry_raw`, under a second name. Use `expiry_date` instead. |
+| strikes[].call_option.exchange | string | The exchange, for example `NFO`. |
+| strikes[].call_option.trading_symbol | string | The contract's symbol, for example `NIFTY26OCT25500CE`. Use it to place orders. |
+| strikes[].call_option.symbol | string | The contract's symbol again (the same value as `trading_symbol`). |
+| strikes[].call_option.company | string | The underlying's name, for example `NIFTY`. |
+| strikes[].call_option.display_name | string | A readable name, for example `NIFTY OCT 26 25500 CE`. |
+| strikes[].call_option.strike_price | number | The strike, repeated inside the contract. |
+| strikes[].call_option.is_weekly | boolean | Whether this is a weekly expiry. |
+| strikes[].call_option.instrument_name | string | The option contract's name. Can be empty. |
+
+> `token` is the underlying's token: `26000` for NIFTY 50, `26009` for NIFTY BANK, `1` for SENSEX. For another underlying's token, email broking.support@incredmoney.com.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 404 | 404 Not Found | The token is not a valid underlying (`error.code` 404). | No |
+
+---
+
+# Search scrip
+
+`GET /api/v1/search`
+
+Finds instruments by name or symbol and returns their tokens. Use it to get the `instrument_token` you need to place an order.
+
+- Auth: Bearer token
+
+## Query parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| key | string | yes | What to search for, for example `NIFTY 25500 CE` or `hdfc`. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/search?key=NIFTY%2025500%20CE" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "error": {
+    "code": 0,
+    "message": ""
+  },
+  "result": [
+    {
+      "token": "46989",
+      "exchange": "NFO",
+      "company": "NIFTY",
+      "symbol": "NIFTY",
+      "trading_symbol": "NIFTY26OCT25500CE",
+      "display_name": "NIFTY OCT 26 25500 CE",
+      "segment": "FutOpt",
+      "close_price": "116.1",
+      "is_tradable": true,
+      "is_weekly": false,
+      "expiry_dates": [
+        1793180400
+      ],
+      "score": 0.21009,
+      "isin": "",
+      "tag": "",
+      "alternate": {
+        "segment": ""
+      },
+      "short_name": "NIFTY 25500 CE",
+      "is_weeekly": false,
+      "expiry": 1793180400
+    }
+  ]
+}
+```
+
+## Response fields
+
+This endpoint uses its own envelope: `error` and `result`. Each item in `result` is one match, best first.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| token | string | The instrument token. A string here; send it as a number when you place an order. |
+| exchange | string | The exchange. |
+| trading_symbol | string | The instrument's symbol. |
+| display_name | string | A readable name. |
+| segment | string | For example `Equity` or `FutOpt`. |
+| close_price | string | Previous close, as a string. |
+| is_tradable | boolean | Whether it can be traded. |
+| isin | string | The ISIN, for stocks. |
+| score | number | How well the row matches the search. |
+
+> Some rows carry both `is_weekly` and a misspelt `is_weeekly`. Read `is_weekly`.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+
+---
+
+# Scrip info
+
+`GET /api/v1/contract-info/nudges/{exchange}`
+
+Returns the details of one instrument: symbol, lot size, tick size, expiries, today's price band (circuit limits), margin rates and any exchange caution messages.
+
+- Auth: Bearer token
+
+## Parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| exchange (in path) | string | yes | `NSE` `BSE` `NFO` `BFO` `MCX`. |
+| info (in query) | string | yes | Always `scrip`. |
+| token (in query) | string | yes | The instrument token. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/contract-info/nudges/NFO?info=scrip&token=46989" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "error": {
+    "code": 0,
+    "message": ""
+  },
+  "result": {
+    "instrument_token": 46989,
+    "trading_symbol": "NIFTY26OCT25500CE",
+    "exchange": "NFO",
+    "instrument_name": "OPTIDX",
+    "board_lot_quantity": 65,
+    "tick_size": 0.05,
+    "strike": 25500,
+    "option_type": "CE",
+    "expiry_dates": [
+      1793180400
+    ],
+    "higher_circuit_limit": 412.6,
+    "lower_circuit_limit": 0.05,
+    "underlying_token": 26000,
+    "mis_margin": 0,
+    "nrml_margin": 0,
+    "tradable": true,
+    "nudges": [
+      {
+        "description": "Example caution message from the exchange for this instrument.\nPlease analyse the risks carefully before proceeding.",
+        "message": "Example caution message from the exchange for this instrument.",
+        "prompt": true,
+        "severity": "high",
+        "type": "surveillance_indicator_nudge"
+      }
+    ],
+    "alternate_exchange": "",
+    "alternate_token": 0,
+    "close_price": "116.1",
+    "comp_var_margin": 0,
+    "company_name": "NIFTY",
+    "display_name": "NIFTY OCT 26 25500 CE",
+    "execution": "NA",
+    "expiry": 1793180400,
+    "have_futures": false,
+    "have_options": false,
+    "instrument_token_1": "",
+    "is_index": false,
+    "is_mtf_eligible": false,
+    "is_weekly": false,
+    "isin": "",
+    "max_single_qty": 0,
+    "mtf_margin": 0,
+    "nudges_footer": "",
+    "nudges_header": "",
+    "precision": 2,
+    "series": "",
+    "short_code": "",
+    "short_name": "NIFTY",
+    "surveillance_indicator": 0,
+    "trade_to_trade": false
+  }
+}
+```
+
+404 Not Found:
+
+```json
+{
+  "error": {
+    "code": 404,
+    "message": "Resource Not Found"
+  },
+  "result": ""
+}
+```
+
+## Response fields
+
+This endpoint uses its own envelope: `error` and `result`, not `status` and `data`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| result.trading_symbol | string | The instrument's symbol. |
+| result.board_lot_quantity | integer | Lot size. Order quantities must be a multiple of it. |
+| result.tick_size | number | Smallest price step. Prices must be a multiple of it. |
+| result.higher_circuit_limit | number | Today's upper price limit (the daily price range, DPR). |
+| result.lower_circuit_limit | number | Today's lower price limit. |
+| result.expiry_dates | array of integer | Expiry dates, in Unix seconds. |
+| result.underlying_token | integer | Token of the underlying (for NIFTY options, `26000`). |
+| result.mis_margin | number | Intraday (MIS) margin rate. Use it, with `mtf_margin`, for cash-segment margin. |
+| result.nudges | array | Exchange caution messages for this instrument. Show them to the user before an order. |
+| result.tradable | boolean | Whether the instrument can be traded now. |
+| result.isin | string | The ISIN, for stocks. Empty for F&O contracts. |
+| result.trade_to_trade | boolean | Whether the stock is in the trade-to-trade segment (delivery only, no intraday). |
+| result.is_mtf_eligible | boolean | Whether the stock can be bought with margin trading (MTF). |
+| result.surveillance_indicator | integer | The exchange surveillance flag. |
+| result.max_single_qty | integer | The largest quantity allowed in a single order. |
+| result.nudges_header | string | Title for the caution messages in `nudges`. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+| 404 | 404 Not Found | No instrument with that token on that exchange (`error.code` 404). | No |
+
+---
+
+# Profile
+
+`GET /api/v1/user/profile`
+
+Returns the account holder's details: name, contact, exchanges and products enabled, and masked bank and identity details.
+
+- Auth: Bearer token
+
+## Query parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/user/profile?client_id=TST0001" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "client_id": "TST0001",
+    "name": "Test User",
+    "email_id": "user@example.com",
+    "phone_number": "xxxxxx1234",
+    "pan_number": "xxxxx1234X",
+    "status": "Activated",
+    "exchanges_subscribed": [
+      "NSE",
+      "BSE",
+      "NFO",
+      "BFO",
+      "MCX"
+    ],
+    "products_enabled": [
+      "BO",
+      "CNC",
+      "CO",
+      "MIS",
+      "MTF",
+      "NRML"
+    ],
+    "bank_details": [
+      {
+        "bank_name": "Example Bank",
+        "bank_account_no": "xxxxxxxx22",
+        "primary": true,
+        "bank_img": "",
+        "ifsc_code": ""
+      }
+    ],
+    "depository": "NSDL",
+    "twofa_enabled": true,
+    "user_type": "Non-Institutional",
+    "backoffice_enabled": true,
+    "branch": "xxxx",
+    "broker_id": "<broker_id>",
+    "dob": "xx/xx/xxxx",
+    "dp_id": "",
+    "dp_number": "IN30xxxxxxxxxxxx",
+    "exchange_nnf": {
+      "BFO": 0,
+      "BSE": 0,
+      "MCX": 0,
+      "NFO": 0,
+      "NSE": 0
+    },
+    "member_since": "",
+    "office_addr": "",
+    "permanent_addr": "xxxxxxxx",
+    "role": {
+      "id": 1,
+      "name": "CLIENT"
+    },
+    "sex": ""
+  }
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request forbidden",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data`. Personal details come back partly masked.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| client_id | string | The trading account (client code). |
+| name | string | Account holder's name. |
+| email_id | string | Registered email (may be masked). |
+| status | string | For example `Activated`. |
+| exchanges_subscribed | array of string | Exchanges the account can trade on. |
+| products_enabled | array of string | Products the account can use, for example `CNC` `MIS` `NRML`. |
+| bank_details | array | Linked bank accounts, with masked account numbers. |
+
+> Use Trading info when you only need the name, exchanges and products: it returns less personal data.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+
+---
+
+# Trading info
+
+`GET /api/v1/user/trading_info`
+
+Returns a short profile: name, status, and the exchanges and products the account can trade.
+
+- Auth: Bearer token
+
+## Parameters
+
+No parameters; `client_id` is not needed.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/user/trading_info" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "client_id": "TST0001",
+    "name": "Test User",
+    "email_id": "user@example.com",
+    "status": "Activated",
+    "exchanges_subscribed": [
+      "NSE",
+      "BSE",
+      "NFO",
+      "BFO",
+      "MCX"
+    ],
+    "products_enabled": [
+      "BO",
+      "CNC",
+      "CO",
+      "MIS",
+      "MTF",
+      "NRML"
+    ]
+  }
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request forbidden",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| client_id | string | The trading account (client code). |
+| name | string | Account holder's name. |
+| status | string | For example `Activated`. |
+| exchanges_subscribed | array of string | Exchanges the account can trade on. |
+| products_enabled | array of string | Products the account can use. Check for `BO` and `CO` before placing bracket or cover orders. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+
+---
+
+# Funds
+
+`GET /api/v1/funds/view`
+
+Returns the account's cash and margin figures, such as available cash and margin used, per segment.
+
+- Auth: Bearer token
+
+## Query parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client_id | string | yes | The trading account (client code). Must match the token's account. |
+| type | string | yes | Always `all`. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/funds/view?client_id=TST0001&type=all" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "status": "success",
+  "message": "",
+  "data": {
+    "client_id": "TST0001",
+    "headers": [
+      "Description",
+      "EQUITY1-ALL",
+      "COMMODITY-ALL"
+    ],
+    "values": [
+      [
+        "Available",
+        "25000.00",
+        "0.00"
+      ],
+      [
+        "Margin Used",
+        "7832.50",
+        "0.00"
+      ],
+      [
+        "Cash Margin",
+        "32832.50",
+        "0.00"
+      ],
+      [
+        "Adhoc Margin",
+        "0.000000",
+        "0.000000"
+      ],
+      [
+        "Collateral",
+        "0.00",
+        "0.00"
+      ],
+      [
+        "Span Margin",
+        "0.00",
+        "0.00"
+      ],
+      [
+        "Exposure Margin",
+        "0.00",
+        "0.00"
+      ],
+      [
+        "Pay In",
+        "0",
+        "0"
+      ],
+      [
+        "Pay Out",
+        "0.00",
+        "0.00"
+      ]
+    ]
+  }
+}
+```
+
+401 Unauthorized:
+
+```json
+{
+  "status": "error",
+  "error_code": 40000,
+  "message": "Request forbidden",
+  "data": {}
+}
+```
+
+## Response fields
+
+Inside `data`. The figures come as a small table, not named fields.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| headers | array of string | Column names. The first is `Description`; the rest are segments, for example `EQUITY1-ALL`. |
+| values | array of array | One row per figure: the label first, then one value per segment, as strings. |
+
+> **Read figures by label, not by position.** Find the row whose first cell is `Available` (cash you can use now) or `Margin Used`, then read the column for your segment. Compare labels without caring about case.
+
+**Row labels:** `Available`, `Adhoc Margin`, `Margin Used`, `Pay In`, `Pay Out`, `Cash Margin`, `Collateral`, `Var Margin`, `Span Margin`, `Premium Present`, `Exposure Margin`. **Columns:** `Description`, then one per segment, for example `EQUITY1-ALL` and `COMMODITY-ALL`.
+
+`Var Margin` is cash-segment margin. `Span Margin` is the exchange's F&O risk margin. `Premium Present` is option premium currently blocked (lot size × premium).
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+
+---
+
+# Margin calculator
+
+`POST /api/v1/calculator`
+
+Returns the margin one or more orders would need before you place them. Send several legs together to see the combined (hedged) margin.
+
+- Auth: Bearer token in a `token` header
+
+## Body parameters
+
+JSON body: a **list** of legs. Every value is sent as a string. **Auth header:** this endpoint reads the token from a header named `token` (`token: Bearer <access_token>`), not `Authorization`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| [].segment | string | yes | `FutOpt` for futures and options. |
+| [].series | string | yes | `OPTIDX` (index option), `FUTIDX` (index future), `OPTSTK` (stock option) or `FUTSTK` (stock future). On MCX: `FUTCOM` or `OPTFUT`. |
+| [].exchange | string | yes | `NFO` or `BFO`. |
+| [].side | string | yes | `BUY` or `SELL`. |
+| [].mode | string | yes | `NEW` for a new position. |
+| [].symbol | string | yes | The contract's trading symbol. |
+| [].underlying | string | yes | The index token, for example `26000` for NIFTY 50. Not the strike. |
+| [].token | string | yes | The contract's instrument token. |
+| [].quantity | string | yes | Units (lots × lot size). |
+| [].price | string | yes | Order price. |
+| [].product | string | yes | `0` for NRML. For MIS and MTF, work the margin out from Scrip info (`mis_margin`, `mtf_margin`); for CNC the margin is price × quantity. |
+
+## Example request
+
+```bash
+curl -X POST "$BASE_URL/api/v1/calculator" \
+  -H "token: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '[
+    {
+      "segment": "FutOpt",
+      "series": "OPTIDX",
+      "exchange": "NFO",
+      "side": "SELL",
+      "mode": "NEW",
+      "symbol": "NIFTY26OCT25500CE",
+      "underlying": "26000",
+      "token": "46989",
+      "quantity": "65",
+      "price": "120.50",
+      "product": "0"
+    }
+  ]'
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "error": {
+    "code": 0,
+    "message": ""
+  },
+  "result": {
+    "combined_margin": {
+      "span": 98450,
+      "exposure_margin": 21310.4,
+      "premium_margin": 0,
+      "var_margin": 0,
+      "margin_benefit": 0,
+      "delivery_margin": 0,
+      "somtier_margin": 0,
+      "additional_margin": 0,
+      "span_spread_margin": 0,
+      "premium_benefit": 0,
+      "extreme_loss_margin": 0,
+      "max_span": 0,
+      "net_span": 0,
+      "composite_delta": 0
+    },
+    "individual_margin_values": [
+      {
+        "span": 98450,
+        "exposure_margin": 21310.4,
+        "premium_margin": 0,
+        "delivery_margin": 0,
+        "somtier_margin": 0,
+        "additional_margin": 0,
+        "span_spread_margin": 0,
+        "var_margin": 0,
+        "premium_benefit": 0,
+        "extreme_loss_margin": 0,
+        "max_span": 0,
+        "net_span": 0,
+        "net_span_array": [],
+        "composite_delta": 0,
+        "setl_price": 0,
+        "future_buy_quantity": 0,
+        "future_sell_quantity": 0,
+        "option_sell_quantity": 0,
+        "option_buy_quantity": 0,
+        "underlying_token": 0,
+        "som_rate": 0,
+        "spread_rate": 0,
+        "margin_benefit": 0,
+        "trading_symbol": "NIFTY26OCT25500CE",
+        "symbol": "",
+        "exchange": "",
+        "segment": ""
+      }
+    ]
+  }
+}
+```
+
+400 Bad Request:
+
+```json
+{
+  "error": {
+    "code": 400,
+    "message": "Unable to read request Data."
+  },
+  "result": {}
+}
+```
+
+## Response fields
+
+This endpoint uses its own envelope: `error` and `result`, not `status` and `data`.
+
+The sample response shows every field. This table explains the ones most apps need.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| error.code | integer | `0` on success. |
+| result.combined_margin.span | number | SPAN margin for all legs together. |
+| result.combined_margin.exposure_margin | number | Exposure margin for all legs together. |
+| result.combined_margin.premium_margin | number | Premium to pay, for bought options. |
+| result.combined_margin.margin_benefit | number | Margin saved by hedging between legs. |
+| result.individual_margin_values | array | The same figures for each leg on its own, in the order sent. |
+| result.combined_margin.extreme_loss_margin | number | Extreme loss margin, part of the total. |
+| result.combined_margin.net_span | number | SPAN after offsets between the legs. |
+| result.combined_margin.premium_benefit | number | Benefit from premium received on short options. |
+| result.combined_margin.delivery_margin | number | Extra margin when a position goes into physical delivery. |
+| result.combined_margin.additional_margin | number | Any extra margin the exchange adds. |
+
+> **Required margin for a sold option = `span` + `exposure_margin`.** For a bought option the premium is the requirement. For MIS and MTF in the cash segment, use `mis_margin` and `mtf_margin` from Scrip info instead.
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| – | 401 Unauthorized | The token is missing, expired or sent in the wrong header. | No. Log in again. |
+| 400 | 400 Bad Request | The body could not be read (`error.code` 400). Check it is a list and every value is a string. | No |
+
+---
+
+# Brokerage calculator
+
+`GET /api/v1/brokerage/calculate`
+
+Returns the brokerage, taxes and fees for an order before you place it.
+
+- Auth: Bearer token
+
+## Query parameters
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| client-id | string | yes | The trading account (client code). Note the hyphen. |
+| exchange | string | yes | The exchange. |
+| product | string | yes | `CNC` `MIS` `NRML`. |
+| trading-symbol | string | yes | The instrument's symbol. Spelt `trading-symbol`, with a hyphen. |
+| buy-sell | string | yes | `B` for buy, `S` for sell. |
+| quantity | integer | yes | Quantity to work out the charges for. |
+| price | number | yes | Order price. |
+
+## Example request
+
+```bash
+curl -X GET "$BASE_URL/api/v1/brokerage/calculate?client-id=TST0001&exchange=NFO&product=NRML&trading-symbol=NIFTY26OCT25500CE&buy-sell=B&quantity=65&price=120.5" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+## Example responses
+
+200 OK:
+
+```json
+{
+  "success": true,
+  "message": "Data Fetched from Map Succesfully.",
+  "data": {
+    "brokerage": "20.0000",
+    "stt": "0.0000",
+    "gst": "4.1700",
+    "stamp_charges": "0.2400",
+    "transaction_charges": "2.7900",
+    "sebi_chrges_per_crore": "0.0100",
+    "total_charges": "27.2100"
+  }
+}
+```
+
+## Response fields
+
+This endpoint uses its own envelope: `success` and `data`. Amounts are decimal strings in rupees.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| data.brokerage | string | Brokerage. |
+| data.stt | string | Securities transaction tax. |
+| data.gst | string | GST. |
+| data.stamp_charges | string | Stamp duty. |
+| data.transaction_charges | string | Exchange transaction charges. |
+| data.sebi_chrges_per_crore | string | SEBI fee. The field name is spelt `chrges`. |
+| data.total_charges | string | Total of all charges. |
+
+## Errors
+
+| Code | HTTP | Cause | Retry |
+| --- | --- | --- | --- |
+| 40000 | 401 Unauthorized | Token missing, expired or in the wrong header. | Log in again |
+
+---
+
+# WebSocket connection
+
+One WebSocket carries live prices, market depth, and order and trade updates. You send small JSON messages to subscribe; the server sends binary frames back.
+
+## Connect
+
+URL:
+
+```text
+<ws_url>?token=<access_token>
+```
+
+`<ws_url>` is the WebSocket URL from Introduction, for example `wss://api.stocko.in/ws/v1/feeds` (production) or `wss://alphaapi.sasonline.in/ws/v1/feeds` (UAT). **Send the access token** in the `token` query value. It is required.
+
+JavaScript:
+
+```javascript
+const ws = new WebSocket(`${WS_URL}?token=${ACCESS_TOKEN}`); // WS_URL from Introduction › Base URL
+ws.binaryType = "arraybuffer";
+
+ws.onopen = () => {
+  // NIFTY 27-Oct-2026 25500 CE on NFO (exchange code 2)
+  ws.send(JSON.stringify({ a: "subscribe", v: [[2, 46989]], m: "marketdata" }));
+  setInterval(() => ws.send(JSON.stringify({ a: "h", v: [], m: "" })), 10_000);
+};
+
+ws.onmessage = (event) => {
+  if (typeof event.data === "string") return; // acknowledgements
+  const view = new DataView(event.data);
+  const mode = view.getUint8(0);
+  // see the stream pages for each mode's layout
+};
+```
+
+## Messages you send
+
+| Message | Example | Notes |
+| --- | --- | --- |
+| Subscribe to prices | `{"a":"subscribe","v":[[2,46989]],"m":"marketdata"}` | `v` is a list of `[exchange code, token]` pairs. `m` picks the stream. |
+| Subscribe to order updates | `{"a":"subscribe","v":["TST0001","web"],"m":"updates"}` | `v` is the client code and `web`. See Order and trade updates. |
+| Heartbeat | `{"a":"h","v":[],"m":""}` | Send every 8 to 10 seconds. A silent socket is closed after about a minute. |
+| Unsubscribe | `{"a":"unsubscribe","v":[[2,46989]],"m":"marketdata"}` | Same shape as subscribe, with `a` set to `unsubscribe`. |
+
+## Exchange codes and prices
+
+| Exchange | Code | Divide prices by |
+| --- | --- | --- |
+| `NSE` | 1 | 100 |
+| `NFO` | 2 | 100 |
+| `MCX` | 4 | 100 |
+| `BSE` | 6 | 100 |
+| `BFO` | 7 | 100 |
+
+Prices in binary frames are whole numbers. Divide by the number above to get rupees: a raw `12830` on NFO is ₹128.30. Currency segments (CDS) are not streamed.
+
+## Frames you receive
+
+- Binary frames. Numbers are big-endian (most significant byte first).
+- Byte 0 is the mode. It tells you how to read the rest of the frame.
+- Text frames are acknowledgements; you can ignore them.
+
+| Mode (byte 0) | Stream | Page |
+| --- | --- | --- |
+| `1` | Detailed market data (`marketdata`) | Market data stream |
+| `3` | Market depth (`full snapquote`) | Market data stream |
+| `11` | Order update | Order and trade updates |
+| `12` | Trade update | Order and trade updates |
+
+Compact market data is subscribed with `m: "compact_marketdata"`.
+
+## Staying connected
+
+- Send the heartbeat every 8 to 10 seconds, even when you are only listening.
+- If no frame arrives for a while during market hours, close the socket and reconnect; an open socket can stop delivering without closing.
+- After reconnecting, send every subscription again. Subscriptions do not survive a reconnect.
+- Reconnect with growing gaps (1 s, 2 s, 4 s …, up to about 30 s).
+
+---
+
+# Market data stream
+
+Three price streams: compact (last price and change), detailed (full quote) and snapquote (five levels of market depth). Pick one per subscription with `m`.
+
+## Streams
+
+| `m` value | What you get | Frame size |
+| --- | --- | --- |
+| `compact_marketdata` | Last price, change, price band, open interest, best bid and ask. | 42 bytes |
+| `marketdata` | Full quote: last trade, volume, best bid and ask, OHLC, 52-week range, price band, open interest. | 102 bytes |
+| `full snapquote` | Five levels of bids and asks with order counts, plus OHLC and volume. | 166 bytes |
+
+Subscribe:
+
+```json
+{ "a": "subscribe", "v": [[2, 46989], [2, 46990]], "m": "marketdata" }
+```
+
+Prices are whole numbers: divide by the exchange's divisor (100 for NSE, NFO, BSE, BFO and MCX). See WebSocket connection.
+
+## Detailed market data (mode 1)
+
+| Bytes | Field | Type |
+| --- | --- | --- |
+| 0 | mode (`1`) | int8 |
+| 1 | exchange code | int8 |
+| 2–5 | instrument token | int32 |
+| 6–9 | last traded price | int32 |
+| 10–13 | last traded time (Unix seconds) | int32 |
+| 14–17 | last traded quantity | int32 |
+| 18–21 | volume | int32 |
+| 22–25 | best bid price | int32 |
+| 26–29 | best bid quantity | int32 |
+| 30–33 | best ask price | int32 |
+| 34–37 | best ask quantity | int32 |
+| 38–45 | total buy quantity | int64 |
+| 46–53 | total sell quantity | int64 |
+| 54–57 | average traded price | int32 |
+| 58–61 | exchange timestamp (Unix seconds) | int32 |
+| 62–65 | open | int32 |
+| 66–69 | high | int32 |
+| 70–73 | low | int32 |
+| 74–77 | close (previous) | int32 |
+| 78–81 | 52-week high | int32 |
+| 82–85 | 52-week low | int32 |
+| 86–89 | lower price band | int32 |
+| 90–93 | upper price band | int32 |
+| 94–97 | current open interest | int32 |
+| 98–101 | open interest at day start | int32 |
+
+Read a mode 1 frame:
+
+```javascript
+const v = new DataView(buf);
+const divisor = 100; // NFO
+const tick = {
+  exchange: v.getUint8(1),
+  token: v.getInt32(2),            // big-endian is DataView's default
+  ltp: v.getInt32(6) / divisor,
+  volume: v.getInt32(18),
+  bid: v.getInt32(22) / divisor,
+  ask: v.getInt32(30) / divisor,
+  open: v.getInt32(62) / divisor,
+  high: v.getInt32(66) / divisor,
+  low: v.getInt32(70) / divisor,
+  close: v.getInt32(74) / divisor,
+  oi: v.getInt32(94),
+};
+```
+
+## Compact market data
+
+| Bytes | Field | Type |
+| --- | --- | --- |
+| 0 | mode | int8 |
+| 1 | exchange code | int8 |
+| 2–5 | instrument token | int32 |
+| 6–9 | last traded price | int32 |
+| 10–13 | change | int32 |
+| 14–17 | last traded time (Unix seconds) | int32 |
+| 18–21 | lower price band | int32 |
+| 22–25 | upper price band | int32 |
+| 26–29 | current open interest | int32 |
+| 30–33 | open interest at day start | int32 |
+| 34–37 | best bid price | int32 |
+| 38–41 | best ask price | int32 |
+
+## Snapquote: market depth (mode 3)
+
+| Bytes | Field | Type |
+| --- | --- | --- |
+| 0 | mode (`3`) | int8 |
+| 1 | exchange code | int8 |
+| 2–5 | instrument token | int32 |
+| 6–25 | number of buy orders at each of the 5 bid levels | 5 × int32 |
+| 26–45 | bid prices, best first | 5 × int32 |
+| 46–65 | bid quantities | 5 × int32 |
+| 66–85 | number of sell orders at each of the 5 ask levels | 5 × int32 |
+| 86–105 | ask prices, best first | 5 × int32 |
+| 106–125 | ask quantities | 5 × int32 |
+| 126–129 | average traded price | int32 |
+| 130–133 | open | int32 |
+| 134–137 | high | int32 |
+| 138–141 | low | int32 |
+| 142–145 | close (previous) | int32 |
+| 146–153 | total buy quantity | int64 |
+| 154–161 | total sell quantity | int64 |
+| 162–165 | volume | int32 |
+
+> **There is no last traded price in a snapquote frame.** Bytes 6–9 are an order count, not a price. Reading them as the price gives values like ₹0.08. Take the last price from a mode 1 frame.
+
+---
+
+# Order and trade updates
+
+Pushes every change to the account's orders, and every fill, as it happens. Use this instead of polling the order book.
+
+## Subscribe
+
+Subscribe:
+
+```json
+{ "a": "subscribe", "v": ["TST0001", "web"], "m": "updates" }
+```
+
+- `v` is the client code and `web`. Updates are per account: open one subscription for each account you follow.
+- Send it on the same WebSocket you use for market data (`/ws/v1/feeds`).
+- Keep sending the heartbeat. Without it the socket is closed after about a minute and you miss updates.
+
+## Frames
+
+| Bytes | Field |
+| --- | --- |
+| 0 | mode: `11` order update, `12` trade update |
+| 5 to end | JSON text: the update |
+
+Read an update:
+
+```javascript
+const bytes = new Uint8Array(buf);
+const mode = bytes[0];
+if (mode === 11 || mode === 12) {
+  const update = JSON.parse(new TextDecoder().decode(bytes.subarray(5)));
+  if (mode === 11) onOrder(update);      // one order
+  else onTrades(update.result);          // a list of fills
+}
+```
+
+## Order update (mode 11)
+
+```json
+{
+  "oms_order_id": "260408000062105",
+  "user_order_id": "10002",
+  "order_status": "OPEN",
+  "exchange": "NFO",
+  "trading_symbol": "NIFTY26OCT25500CE",
+  "instrument_token": 46989,
+  "order_side": "BUY",
+  "order_type": "LIMIT",
+  "product": "MIS",
+  "quantity": 65,
+  "filled_quantity": 0,
+  "remaining_quantity": 65,
+  "price": 120.5,
+  "trigger_price": 0.0,
+  "average_price": 0.0,
+  "rejection_reason": "",
+  "order_entry_time": 1775632923,
+  "exchange_order_id": "1100000068311168",
+  "client_id": "TST0001",
+  "nest_request_id": "",
+  "symbol": "",
+  "pro_cli": "CLIENT",
+  "validity": "DAY",
+  "device": "WEB",
+  "average_trade_price": 0,
+  "square_off_value": 0.0,
+  "tags": [],
+  "trailing_stop_loss": 0.0,
+  "trade_price": 0,
+  "execution_type": "REGULAR",
+  "mode": "NEW",
+  "rejection_code": "NONE",
+  "basket_id": "",
+  "leg_order_indicator": "",
+  "source": "",
+  "stop_loss_value": 0.0,
+  "deposit": 0,
+  "lotsize": 65,
+  "transaction_type": "LIMIT",
+  "lot_size": 0,
+  "exchange_time": 0,
+  "spread_token": "",
+  "market_protection_percentage": 0,
+  "last_activity_reference": 0,
+  "series": "",
+  "login_id": "TST0001",
+  "is_trailing": false,
+  "disclosed_quantity": 0,
+  "order_config": {
+    "vendorTags": [],
+    "trailingStopLoss": 0.0,
+    "spreadToken": "",
+    "prevModifyTrailSl": 0.0,
+    "prevModifyIsTrailing": false,
+    "prevModifyDiscQty": 0,
+    "prevModifyBoTargetPrice": 0.0,
+    "prevModifyBoCoSlPrice": 0.0,
+    "prevModifyAlgoPriceType": "",
+    "orderTag": "Regular",
+    "isTrailing": false,
+    "algoPriceType": "",
+    "BoTargetPrice": 0.0,
+    "BoCoStoplossPrice": 0.0
+  }
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `oms_order_id` | The broker's order id. |
+| `user_order_id` | Your id, as a string. |
+| `order_status` | The new status, in capitals. See the lists below. |
+| `filled_quantity` / `remaining_quantity` | Filled so far and still open. |
+| `average_price` | Average fill price, in rupees. |
+| `average_trade_price` | Also the average fill price. Rows carry both. |
+| `rejection_reason` | Why it was refused, when it was. |
+| `rejection_code` | A code for the refusal; `NONE` when there is none. |
+| `exchange` / `trading_symbol` / `instrument_token` | Which contract the order is for. |
+| `order_side` / `order_type` / `product` / `validity` | As sent when the order was placed. See Values reference. |
+| `quantity` / `price` / `trigger_price` | The order's current quantity and prices (they change after a modify). |
+| `execution_type` | `REGULAR`, `BO`, `CO` or `AMO`. |
+| `exchange_order_id` / `exchange_time` | The exchange's id and time, once the exchange has the order. Empty / `0` before that. |
+| `order_entry_time` | When the order was placed, in Unix seconds. |
+| `lotsize` | Lot size of the contract. |
+| `lot_size` | Also present. Read `lotsize` instead. |
+| `order_config` | Internal settings (trailing stop, bracket prices). Most apps can ignore it. |
+
+## Order statuses
+
+Statuses arrive in capitals here. Compare them without caring about case or the separator (`PARTIAL TRADE`, `PARTIAL_TRADE` and `PARTIALTRADE` all appear).
+
+| Still working | Finished |
+| --- | --- |
+| `OPEN`, `OPEN PENDING`, `TRIGGER PENDING`, `CONFIRMED`, `NEWORDER`, `VALIDATIONPENDING` | `COMPLETE`, `COMPLETED` |
+| `MODORDER`, `MODIFIED`, `MODCONFIRMED`, `NOT MODIFIED`, `MODREJECTED` | `CANCELLED`, `CANCONFIRMED` |
+| `CANORDER`, `CANREJECTED` | `REJECTED` |
+| `PARTIALTRADE` (and its spellings) | `AMO_CANCEL_CONFIRMED`, `CANCELLED AFTER MARKET ORDER` |
+| `AMO_REQ_RECEIVED`, `AMO_REQ_CONFIRMED`, `AMO_REQ_MODIFIED`, `AMO_NEW_CONFIRMED`, `AMO_MODIFY_CONFIRMED`, `AFTER MARKET ORDER REQ RECEIVED`, `MODIFY AFTER MARKET ORDER REQ RECEIVED` |  |
+
+A partly filled order stays in "still working" until it is complete or cancelled. See also Order lifecycle.
+
+## Trade update (mode 12)
+
+```json
+{
+  "error": { "code": 0, "message": "" },
+  "result": [
+    {
+      "oms_order_id": "260408000062105",
+      "user_order_id": "10002",
+      "trade_id": "53768151",
+      "exchange_order_id": "1100000068311168",
+      "trading_symbol": "NIFTY26OCT25500CE",
+      "instrument_token": 46989,
+      "exchange": "NFO",
+      "order_side": "BUY",
+      "product": "MIS",
+      "filled_quantity": 65,
+      "trade_price": 120.5,
+      "exchange_time": 1791448130,
+      "client_id": "TST0001"
+    }
+  ]
+}
+```
+
+`result` is a list. For the total filled on an order, read `filled_quantity` from the order book, which is the authoritative figure. This message uses the `error` / `result` shape.
+
+---
+
+# Changelog
+
+Changes to these docs and to the API, newest first.
+
+## v1.0
+
+First version of the InCred APIs docs.
+
+- Rewrites the earlier API docs. The endpoints are unchanged.
+- Every endpoint has typed parameters, sample requests in cURL, Python and Node, sample responses and an error table.
+- New guides: Quick start, Conventions, Order lifecycle, Values reference, SEBI algo rules.
+- An OpenAPI file, a Postman collection and `llms.txt`, generated from these docs. See Developer tools.
+- Byte-level layouts for the WebSocket frames.
+
+## Versioning
+
+Paths carry the version (`/api/v1/…`).

@@ -1,0 +1,21 @@
+{
+  "profit_lock_trigger": 8000,
+  "max_giveback_fraction": 0.3,
+  "max_daily_loss": 15000,
+  "max_trades_per_day": 15,
+  "cooldown_seconds": 600,
+  "reentry_after_loss_seconds": 300,
+  "override_wait_seconds": 120,
+  "no_increase_after_loss": false,
+  "max_open_lots": 0,
+  "expiry_day_mode": false,
+  "expiry_max_daily_loss": 7500,
+  "expiry_max_trades_per_day": 6,
+  "expiry_max_giveback_fraction": 0.2,
+  "expiry_max_open_lots": 0,
+  "trading_window": false,
+  "entry_start_minute_ist": 560,
+  "entry_end_minute_ist": 900,
+  "lock_until_next_day": false,
+  "allow_override_on_day_lock": false
+}

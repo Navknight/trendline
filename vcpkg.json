@@ -1,0 +1,12 @@
+{
+  "name": "trendline",
+  "version-string": "0.1.0",
+  "description": "Trading-discipline guard and algo engine",
+  "dependencies": [
+    "boost-asio",
+    "boost-beast",
+    "openssl",
+    "sqlite3",
+    "gtest"
+  ]
+}
