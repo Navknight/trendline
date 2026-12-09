@@ -4,8 +4,12 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/ssl.hpp>
 #include <openssl/ssl.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#else
 #include <sys/socket.h>
 #include <sys/time.h>
+#endif
 
 #include <cctype>
 
@@ -56,11 +60,19 @@ Headers redact_headers(const Headers& h) {
 }
 
 namespace {
+#ifdef _WIN32
+void set_socket_timeouts(SOCKET fd, int ms) {
+  DWORD tv = static_cast<DWORD>(ms);  // Winsock takes milliseconds, not a timeval
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof tv);
+  ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof tv);
+}
+#else
 void set_socket_timeouts(int fd, int ms) {
   timeval tv{ms / 1000, (ms % 1000) * 1000};
   ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
   ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 }
+#endif
 }  // namespace
 
 HttpResponse BeastHttpClient::request(const HttpRequest& req) {

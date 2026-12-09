@@ -5,6 +5,7 @@
   "dependencies": [
     "boost-asio",
     "boost-beast",
+    "boost-json",
     "openssl",
     "sqlite3",
     "gtest"

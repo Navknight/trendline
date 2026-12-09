@@ -7,7 +7,11 @@
 #include <boost/beast/websocket.hpp>
 #include <boost/beast/websocket/ssl.hpp>
 #include <openssl/ssl.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#else
 #include <poll.h>
+#endif
 
 #include <chrono>
 
@@ -119,8 +123,13 @@ bool BeastWsClient::connect_and_pump() {
       if (act == FeedAction::Close) return true;  // session already in Backoff
 
       // Wait up to 500 ms for readable data (also honour bytes buffered inside TLS).
+#ifdef _WIN32
+      WSAPOLLFD pfd{sock.native_handle(), POLLIN, 0};
+      if (SSL_pending(tls.native_handle()) == 0 && ::WSAPoll(&pfd, 1, 500) <= 0) continue;
+#else
       pollfd pfd{sock.native_handle(), POLLIN, 0};
       if (SSL_pending(tls.native_handle()) == 0 && ::poll(&pfd, 1, 500) <= 0) continue;
+#endif
       beast::flat_buffer buf;
       ws.read(buf);
       {
